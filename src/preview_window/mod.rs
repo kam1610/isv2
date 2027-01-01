@@ -98,7 +98,7 @@ impl PreviewWindow {
             if !label_sno.get_scene_bg_en().unwrap() { return; }
             if let Some(param) = param {
                 if !param.property::<bool>("bgimg_en") { return; } }
-            if let Some(pbuf) = pbuf {
+            if let (Some(pbuf), Some(scale_crop_pixbuf)) = (pbuf, scale_pbuf) {
                 let (_, _, mut crop_w, mut crop_h, crop_en) = label_sno.get_scene_crop_pos_dim().unwrap();
                 if !crop_en {
                     crop_w = pbuf.width();
@@ -106,19 +106,13 @@ impl PreviewWindow {
                 }
                 let (_, crop_target_w, crop_target_h, crop_target_ofst_x, crop_target_ofst_y) =
                     util::get_scale_offset(crop_w, crop_h, target_w, target_h);
-                let scale_crop_pixbuf = {
-                    if let Some(ref p) = scale_pbuf { p.clone() }
-                    else { return; }};
-
-                cr.set_source_pixbuf(&scale_crop_pixbuf,
+                cr.set_source_pixbuf(scale_crop_pixbuf,
                                      crop_target_ofst_x as f64, crop_target_ofst_y as f64);
                 cr.rectangle(crop_target_ofst_x as f64, crop_target_ofst_y as f64,
                              crop_target_w      as f64, crop_target_h      as f64);
                 if cr.fill().is_err(){
                     println!("draw image on PreviewWindow failed!");
                 }
-            } else {
-                // println!("pbuf for background has not been prepared!");
             }
         } else {
             println!("belong scene is not found for {:?}!", sn);
@@ -341,6 +335,11 @@ impl PreviewWindow {
             crop_x = 0; crop_y = 0;
             crop_w = pbuf.width();
             crop_h = pbuf.height();
+        }
+        if crop_x < 0 || crop_y < 0 || crop_w <= 0 || crop_h <= 0
+            || crop_x > pbuf.width() - crop_w || crop_y > pbuf.height() - crop_h
+        {
+            return None;
         }
         let crop_pbuf = {
             if let Some (p) = Pixbuf::new( pbuf.colorspace(),

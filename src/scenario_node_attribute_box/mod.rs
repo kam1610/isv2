@@ -4,7 +4,6 @@ use std::cell::Cell;
 use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::rc::Weak;
 
 use gio::Cancellable;
 use glib::Object;
@@ -674,7 +673,6 @@ impl Isv2FileDialogBox {
 }
 // Isv2CropWindow //////////////////////////////////////////
 struct Isv2CropWindow{
-    pub editor         : Weak<Isv2CropEditor>,
     pub win            : Window,
     pub vbox           : Box,
     pub button_box     : Box,
@@ -685,7 +683,6 @@ struct Isv2CropWindow{
     pub pbuf           : RefCell<Option<Pixbuf>>,
     pub scale_pbuf     : RefCell<Option<Pixbuf>>,
     pub area           : DrawingArea,
-    pub sno            : ScenarioNodeObject,
     pub transforming   : Cell<bool>,
     pub crop_begin_pos : Cell<(i32, i32)>,
     pub crop_orig_pos  : Cell<(i32, i32)>,
@@ -813,11 +810,9 @@ impl Isv2CropWindow {
         gesture_ctrl
     }
     // build ///////////////////////////////////////////////
-    pub fn build(editor    : Rc<Isv2CropEditor>,
-                 sno       : ScenarioNodeObject,
-                 parameter : Isv2Parameter) -> Rc<Self>{
+    fn build(sno: &ScenarioNodeObject, parameter: &Isv2Parameter,
+             apply: impl Fn(MatPosDim) + 'static) -> Rc<Self> {
         let obj = Rc::new(Self{
-            editor         : Rc::downgrade(&editor),
             win            : Window::builder().title( String::from("crop") ).modal(true).build(),
             vbox           : Box::builder().orientation(Orientation::Vertical).build(),
             button_box     : Box::builder().orientation(Orientation::Horizontal).build(),
@@ -828,7 +823,6 @@ impl Isv2CropWindow {
             pbuf           : RefCell::new(None),
             scale_pbuf     : RefCell::new(None),
             area           : DrawingArea::builder().hexpand(true).vexpand(true).build(),
-            sno            : sno.clone(),
             transforming   : Cell::new(false),
             crop_begin_pos : Cell::new((0,0)),
             crop_orig_pos  : Cell::new((0,0)),
@@ -841,20 +835,17 @@ impl Isv2CropWindow {
         obj.ok_button.set_hexpand(true);
         obj.ok_button.connect_clicked(
             clone!(@weak obj => move|_b|{
-                let r = obj.crop_temp_rect.borrow().clone();
-                let crop_str = format!("{},{},{},{}", r.x(), r.y(), r.width(), r.height());
-                obj.editor.upgrade().unwrap().crop_entry.set_text(&crop_str);
-                obj.sno.get_node().set_scene_crop_en(true);
-                obj.editor.upgrade().unwrap().crop_check.set_active(true);
+                let rect = obj.crop_temp_rect.borrow();
+                apply((rect.x(), rect.y(), rect.width(), rect.height()));
                 obj.win.close();
             }));
 
         obj.cancel_button.set_label("cancel");
         obj.cancel_button.set_hexpand(true);
         obj.cancel_button.connect_clicked(
-            clone!(@strong obj => move|_b|{ obj.win.close(); }));
+            clone!(@weak obj => move|_b|{ obj.win.close(); }));
 
-        let (sel_x,sel_y,sel_w,sel_h,_) = obj.sno.get_node().get_scene_crop_pos_dim().unwrap();
+        let (sel_x,sel_y,sel_w,sel_h,_) = sno.get_node().get_scene_crop_pos_dim().unwrap();
         *obj.crop_temp_rect.borrow_mut() = // without scale, pixbuf coordinates (without offset)
             Rectangle::new(sel_x,sel_y,sel_w,sel_h);
 
@@ -910,53 +901,81 @@ struct Isv2CropEditor{
     pub crop_entry   : Entry,
     pub crop_button  : Button,
 }
+type SceneCrop = (i32, i32, i32, i32, bool);
+
+fn set_scene_crop(node: &ScenarioNode, (x, y, w, h, enabled): SceneCrop) {
+    node.set_scene_crop_pos_dim(x, y, w, h);
+    node.set_scene_crop_en(enabled);
+}
+
 impl Isv2CropEditor {
-    // build ///////////////////////////////////////////////
-    pub fn build(mediator : WeakRef<Object>,
-                 sno      : ScenarioNodeObject,
-                 parameter: Isv2Parameter) -> Rc<Isv2CropEditor>{
+    fn open_dialog(
+        attributes: &ScenarioNodeAttributeBox,
+        sno: &ScenarioNodeObject,
+        parameter: &Isv2Parameter,
+    ) -> Rc<Isv2CropWindow> {
+        let update = attributes.attribute_editor(
+            sno, AttributeField::SceneCrop, ScenarioNode::get_scene_crop_pos_dim, set_scene_crop,
+        );
+        let attributes = attributes.downgrade();
+        let node = sno.get_node();
+        Isv2CropWindow::build(sno, parameter, move |(x, y, w, h)| {
+            update((x, y, w, h, true));
+            if let Some(attributes) = attributes.upgrade() {
+                attributes.sync_attribute(&node, AttributeField::SceneCrop);
+            }
+        })
+    }
 
-        let (x, y, w, h, _en) = sno.get_node().get_scene_crop_pos_dim().unwrap();
-        let crop_str = format!("{},{},{},{}", x, y, w, h);
-        let crop_entry = Entry::builder().buffer(&EntryBuffer::new(Some(crop_str))).build();
-        crop_entry.connect_changed(
-            clone!(@strong mediator,
-                   @strong sno => move |ce|{
-                       let t = ce.text();
-                       let items_s = t.split(',').collect::<Vec<_>>();
-                       let pos = items_s.iter().filter_map(|s| s.parse::<i32>().ok()).collect::<Vec<i32>>();
-                       if pos.len() != 4 {
-                           return; }
-                       sno.get_node().set_scene_crop_pos_dim(pos[0], pos[1], pos[2], pos[3]);
-                       mediator.upgrade().unwrap()
-                           .emit_by_name::<()>("scene-attribute-changed", &[&sno]);
-                   }));
-        let obj = Rc::new(Self{
-            crop_box    : Box::builder().orientation(Orientation::Horizontal).build(),
-            crop_label  : Label::new(Some("crop")),
-            crop_check  : CheckButton::builder().active(sno.get_node().get_scene_crop_en().unwrap()).build(),
-            crop_entry,
-            crop_button : Button::builder().css_classes(vec!["isv2_button"]).icon_name("window-new").build(),
+    fn build(
+        attributes: &ScenarioNodeAttributeBox,
+        sno: &ScenarioNodeObject,
+        parameter: &Isv2Parameter,
+    ) -> Self {
+        let node = sno.get_node();
+        let (x, y, w, h, enabled) = node.get_scene_crop_pos_dim().unwrap();
+        let obj = Self {
+            crop_box: Box::builder().orientation(Orientation::Horizontal).build(),
+            crop_label: Label::new(Some("crop")),
+            crop_check: CheckButton::builder().active(enabled).build(),
+            crop_entry: Entry::builder().text(format_pos_dim((x, y, w, h))).build(),
+            crop_button: Button::builder().css_classes(vec!["isv2_button"]).icon_name("window-new").build(),
+        };
+        let update = Rc::new(attributes.attribute_editor(
+            sno, AttributeField::SceneCrop, ScenarioNode::get_scene_crop_pos_dim, set_scene_crop,
+        ));
+        obj.crop_entry.connect_text_notify(clone!(@strong update, @strong node => move |entry| {
+            let text = entry.text();
+            let fields: Vec<_> = text.split(',').collect();
+            let [x, y, w, h] = fields.as_slice() else { return; };
+            if let (Ok(x), Ok(y), Ok(w), Ok(h), Some(enabled)) =
+                (x.parse(), y.parse(), w.parse(), h.parse(), node.get_scene_crop_en())
+            {
+                update((x, y, w, h, enabled));
+            }
+        }));
+        obj.crop_check.connect_toggled(move |check| {
+            if let Some((x, y, w, h, _)) = node.get_scene_crop_pos_dim() {
+                update((x, y, w, h, check.is_active()));
+            }
         });
-
-        obj.crop_check.connect_toggled(
-            clone!(@strong mediator,
-                   @strong sno => move|cc|{
-                       sno.get_node().set_scene_crop_en(cc.is_active());
-                       mediator.upgrade().unwrap()
-                           .emit_by_name::<()>("scene-attribute-changed", &[&sno]);
-                   }));
-
+        attributes.watch_attribute(
+            AttributeField::SceneCrop, ScenarioNode::get_scene_crop_pos_dim, &obj.crop_entry,
+            |entry, (x, y, w, h, _)| entry.set_text(&format_pos_dim((x, y, w, h))),
+        );
+        attributes.watch_attribute(
+            AttributeField::SceneCrop, ScenarioNode::get_scene_crop_pos_dim, &obj.crop_check,
+            |check, (_, _, _, _, enabled)| check.set_active(enabled),
+        );
 
         obj.crop_box.append(&obj.crop_label);
         obj.crop_box.append(&obj.crop_check);
         obj.crop_box.append(&obj.crop_entry);
         obj.crop_box.append(&obj.crop_button);
 
-        obj.crop_button.connect_clicked( clone!(@strong obj => move |_b| {
-            Isv2CropWindow::build(obj.clone(), sno.clone(), parameter.clone());
+        obj.crop_button.connect_clicked(clone!(@weak attributes, @strong sno, @strong parameter => move |_| {
+            Self::open_dialog(&attributes, &sno, &parameter);
         }));
-
         obj
     }
 }
@@ -997,9 +1016,7 @@ fn build_scene_attribute_box(b        : &ScenarioNodeAttributeBox,
         ScenarioNode::get_scene_bg_rgba, ScenarioNode::set_scene_bg_rgba,
     );
     // crop editor /////////////////////////////////////////
-    let crop_editor = Isv2CropEditor::build( mediator.clone(),
-                                             sno.clone(),
-                                             parameter.clone());
+    let crop_editor = Isv2CropEditor::build(b, &sno, &parameter);
     // label ///////////////////////////////////////////////
     let gray_list = vec![bgimg_box.file_dialog_label.upcast_ref::<Widget>().clone(),
                          bgimg_box.file_dialog_entry.upcast_ref::<Widget>().clone(),
@@ -1213,6 +1230,11 @@ impl ScenarioNodeAttributeBox {
     }
 
     pub(crate) fn refresh_attribute(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
+        self.sync_attribute(node, field);
+        self.notify_attribute_changed(node, field);
+    }
+
+    fn sync_attribute(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
         if self.shows_node(node) {
             let was_syncing = self.imp().syncing_attribute.replace(true);
             for (watched, sync) in self.imp().attribute_sync.borrow().iter() {
@@ -1222,7 +1244,6 @@ impl ScenarioNodeAttributeBox {
             }
             self.imp().syncing_attribute.set(was_syncing);
         }
-        self.notify_attribute_changed(node, field);
     }
 
     fn notify_attribute_changed(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
@@ -1231,6 +1252,7 @@ impl ScenarioNodeAttributeBox {
         };
         match field {
             AttributeField::PageName => mediator.refresh_node_summary(node),
+            AttributeField::SceneCrop => mediator.reload_scene_backgrounds(),
             AttributeField::BackgroundPath | AttributeField::BackgroundEnabled if node.is_scene() => {
                 if field == AttributeField::BackgroundPath {
                     mediator.refresh_node_summary(node);
@@ -1301,6 +1323,77 @@ mod tests {
                 caption.next_sibling().and_downcast::<W>()
             })
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn scene_crop_history_handles_fields_and_dialog_as_single_edits() {
+        gtk::test_synced(|| {
+            let history = Rc::new(OperationHistory::default());
+            let attributes = ScenarioNodeAttributeBox::new();
+            attributes.set_history(history.clone());
+            let parameter = Isv2Parameter::new();
+            attributes.set_parameter(Some(parameter.clone()));
+            let mediator = Isv2Mediator::new();
+            mediator.set_property("preview_window", PreviewWindow::new());
+            mediator.set_property("full_preview_window", Some(PreviewWindow::new()));
+            attributes.set_mediator(mediator.upcast_ref::<Object>().downgrade());
+            let window = Window::builder().child(&attributes).build();
+            let scene = Rc::new(ScenarioNode::default());
+            let other = Rc::new(ScenarioNode::default());
+            let store = gio::ListStore::new::<ScenarioNodeObject>();
+            for node in [&scene, &other] {
+                node.set_value(Item::Scene(Default::default()));
+                node.set_scene_crop_pos_dim(1, 2, 30, 40);
+                store.append(&ScenarioNodeObject::new_from(node.clone()));
+            }
+            let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+            let selection = SingleSelection::new(Some(tree));
+            attributes.update_item_type(selection.clone());
+            let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+            let check = row_control::<CheckButton>(&panel, "crop");
+            let entry = check.next_sibling().and_downcast::<Entry>().unwrap();
+            let sno = ScenarioNodeObject::new_from(scene.clone());
+
+            entry.set_text("2,3,31");
+            assert!(history.undo().is_none());
+            entry.set_text("2,3,31,41");
+            check.set_active(true);
+            assert!(history.undo().is_some());
+            assert_eq!(entry.text(), "2,3,31,41");
+            assert!(!check.is_active());
+            assert!(history.undo().is_some());
+            assert_eq!(scene.get_scene_crop_pos_dim(), Some((1, 2, 30, 40, false)));
+            assert_eq!(entry.text(), "1,2,30,40");
+
+            let dialog = Isv2CropEditor::open_dialog(&attributes, &sno, &parameter);
+            *dialog.crop_temp_rect.borrow_mut() = Rectangle::new(4, 5, 35, 45);
+            dialog.cancel_button.emit_clicked();
+            assert_eq!(scene.get_scene_crop_pos_dim(), Some((1, 2, 30, 40, false)));
+            assert!(history.undo().is_none());
+            let dialog = Isv2CropEditor::open_dialog(&attributes, &sno, &parameter);
+            *dialog.crop_temp_rect.borrow_mut() = Rectangle::new(4, 5, 35, 45);
+            dialog.ok_button.emit_clicked();
+            assert_eq!(scene.get_scene_crop_pos_dim(), Some((4, 5, 35, 45, true)));
+            assert_eq!(entry.text(), "4,5,35,45");
+            assert!(check.is_active());
+            assert!(Rc::ptr_eq(&history.undo().unwrap(), &scene));
+            assert_eq!(entry.text(), "1,2,30,40");
+            assert!(!check.is_active());
+            assert!(history.undo().is_none());
+
+            selection.set_selected(1);
+            attributes.update_item_type(selection.clone());
+            let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+            let other_check = row_control::<CheckButton>(&panel, "crop");
+            assert!(history.redo().is_some());
+            assert_eq!(scene.get_scene_crop_pos_dim(), Some((4, 5, 35, 45, true)));
+            assert_eq!(other.get_scene_crop_pos_dim(), Some((1, 2, 30, 40, false)));
+            assert!(!other_check.is_active());
+            assert_eq!(selection.selected(), 1);
+            assert!(history.redo().is_none());
+            window.close();
+        });
     }
 
     #[test]

@@ -531,12 +531,7 @@ impl ScenarioNode {
             }
     }
     fn detect_def_label(item: &impl LabelledItem, lbl: &str) -> bool{
-        if (item.get_label_type() == LabelType::Def) &&
-            (item.get_label().as_ref().unwrap().as_str() == lbl){
-                true
-            } else {
-                false
-            }
+        item.get_label_type() == LabelType::Def && item.get_label().as_deref() == Some(lbl)
     }
     pub fn search_def_label(sn: Rc<ScenarioNode>) -> Option<Rc<ScenarioNode>>{
         // extracts label name of ref

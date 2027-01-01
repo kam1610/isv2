@@ -811,6 +811,14 @@ impl PreviewWindow {
                             &self.pango_context(),
                             cr, _w, _h);
     }
+    pub(crate) fn refresh_mat_references(&self) {
+        let sno = self.imp().sno.borrow().clone();
+        if let Some(sno) = sno {
+            self.update_mat(sno);
+        }
+        self.queue_draw();
+    }
+
     pub(crate) fn reload_scene_background(&self) {
         let sno = self.imp().sno.borrow().clone();
         if let Some(sno) = sno {
@@ -949,6 +957,45 @@ mod tests {
     use crate::operation_history::{history_keys, OperationHistory};
     use crate::sno_list::build_tree_list_view;
     use crate::tree_util::tree_manipulate::{act_tree_node_add, ActTreeNodeAddCmd};
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn visible_label_reference_is_rebuilt_after_definition_changes() {
+        gtk::test_synced(|| {
+            let scene = Rc::new(ScenarioNode::default());
+            scene.set_value(Item::Scene(Default::default()));
+            let page = Rc::new(ScenarioNode::default());
+            page.set_value(Item::Page(Default::default()));
+            assert!(ScenarioNode::mv_to_child(scene.clone(), page.clone()));
+            let definition = Rc::new(ScenarioNode::default());
+            definition.set_value(Item::Mat(Default::default()));
+            definition.set_label_type(LabelType::Def);
+            let reference = Rc::new(ScenarioNode::default());
+            reference.set_value(Item::Mat(Default::default()));
+            reference.set_label_type(LabelType::Ref);
+            reference.set_label(Some("shared".to_owned()));
+            assert!(ScenarioNode::mv_to_child(page, definition.clone()));
+            assert!(ScenarioNode::mv_to_neighbor(definition.clone(), reference.clone()));
+
+            let parameter = Isv2Parameter::new();
+            let preview = PreviewWindow::new();
+            preview.set_parameter(parameter.downgrade());
+            preview.set_sno(ScenarioNodeObject::new_from(reference.clone()));
+            let resolved = || {
+                preview.imp().area.borrow().iter()
+                    .find(|(node, _)| Rc::ptr_eq(node, &reference))
+                    .and_then(|(_, target)| target.clone())
+            };
+            assert!(resolved().is_none()); // A nameless definition is skipped.
+            definition.set_label(Some("shared".to_owned()));
+            preview.refresh_mat_references();
+            assert!(Rc::ptr_eq(&resolved().unwrap(), &definition));
+            definition.set_label_type(LabelType::None);
+            preview.refresh_mat_references();
+            assert!(resolved().is_none());
+            assert!(Rc::ptr_eq(&preview.imp().sno.borrow().as_ref().unwrap().get_node(), &reference));
+        });
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]

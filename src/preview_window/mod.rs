@@ -43,7 +43,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::SystemTime;
 use std::collections::hash_map::DefaultHasher;
-use std::hash::Hasher;
+use std::hash::{Hash, Hasher};
 use std::collections::HashMap;
 use anyhow::Context;
 use anyhow::Result;
@@ -323,13 +323,10 @@ impl PreviewWindow {
             None
         }
     }
-    pub fn set_buf_from_path(&self, path: &PathBuf) {
-        println!("(PreviewWindow) loading new pixbuf file: {}", path.to_str().unwrap());
-        *self.imp().buf.borrow_mut() = if let Ok(p) = Pixbuf::from_file( path ){
-            Some(p)
-        } else {
-            None
-        }
+    pub fn set_buf_from_path(&self, path: &std::path::Path) {
+        println!("(PreviewWindow) loading new pixbuf file: {}", path.display());
+        self.imp().scale_crop_buf.borrow_mut().take();
+        *self.imp().buf.borrow_mut() = Pixbuf::from_file(path).ok();
     }
     // prepare_scale_crop_buf //////////////////////////////
     fn prepare_scale_crop_buf_sub(param: &Isv2Parameter,
@@ -355,7 +352,10 @@ impl PreviewWindow {
         pbuf.copy_area( crop_x, crop_y, crop_w, crop_h, &crop_pbuf, 0, 0 );
         let (_, crop_target_w, crop_target_h, _, _) =
             util::get_scale_offset(crop_w, crop_h, target_w, target_h);
-        let crop_pbuf = crop_pbuf.scale_simple( crop_target_w, crop_target_h, InterpType::Bilinear ).unwrap();
+        if crop_target_w <= 0 || crop_target_h <= 0 {
+            return None;
+        }
+        let crop_pbuf = crop_pbuf.scale_simple(crop_target_w, crop_target_h, InterpType::Bilinear)?;
 
         crop_pbuf.copy()
     }
@@ -646,9 +646,8 @@ impl PreviewWindow {
             .with_context(||format!("getting epoch of {prj_path:?} failed"))?;
 
         // generate hash of file name with timestamp
-        let prj_path_str = prj_path.clone().into_os_string().into_string().unwrap();
         let mut hasher = DefaultHasher::new();
-        hasher.write(prj_path_str.as_bytes());
+        prj_path.hash(&mut hasher);
         hasher.write(&epoch.as_secs().to_ne_bytes());
         hasher.write(&epoch.as_nanos().to_ne_bytes());
         let hash_u64 = hasher.finish();
@@ -813,6 +812,14 @@ impl PreviewWindow {
                             &self.pango_context(),
                             cr, _w, _h);
     }
+    pub(crate) fn reload_scene_background(&self) {
+        let sno = self.imp().sno.borrow().clone();
+        if let Some(sno) = sno {
+            self.update_pixbuf(sno, true);
+        }
+        self.queue_draw();
+    }
+
     // update_pixbuf ///////////////////////////////////////
     fn update_pixbuf(&self, sno: ScenarioNodeObject, force_update: bool) -> bool{
         let scene_node =
@@ -841,7 +848,8 @@ impl PreviewWindow {
         let bgimg = {
             if let Some(b) = scene_node.get_scene_bgimg() { b }
             else { println!("the node is not scene");
-                   *self.imp().buf.borrow_mut() = None;
+                   self.imp().buf.borrow_mut().take();
+                   self.imp().scale_crop_buf.borrow_mut().take();
                    return true; } };
         prj_path.push(&bgimg);
         self.set_buf_from_path(&prj_path);
@@ -942,6 +950,47 @@ mod tests {
     use crate::operation_history::{history_keys, OperationHistory};
     use crate::sno_list::build_tree_list_view;
     use crate::tree_util::tree_manipulate::{act_tree_node_add, ActTreeNodeAddCmd};
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn deleted_background_image_is_ignored_even_after_caching() {
+        gtk::test_synced(|| {
+            let (file, stream) = gtk::gio::File::new_tmp(Some("isv2-background-XXXXXX")).unwrap();
+            stream.close(None::<&gtk::gio::Cancellable>).unwrap();
+            let path = file.path().unwrap();
+            let pixbuf = Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 2, 2).unwrap();
+            pixbuf.fill(0xff0000ff);
+            pixbuf.savev(&path, "png", &[]).unwrap();
+
+            let parameter = Isv2Parameter::new();
+            parameter.set_property("target_width", 32);
+            parameter.set_property("target_height", 32);
+            let preview = PreviewWindow::new();
+            preview.set_parameter(parameter.downgrade());
+            let scene = Rc::new(ScenarioNode::default());
+            scene.set_value(Item::Scene(Default::default()));
+            scene.set_scene_bgimg(Some(path.clone()));
+            let sno = ScenarioNodeObject::new_from(scene.clone());
+            preview.set_sno(sno.clone());
+            assert!(preview.get_buf().is_some());
+            assert!(preview.imp().scale_crop_buf.borrow().is_some());
+
+            let mat = ScenarioNode::default();
+            mat.set_value(Item::Mat(Default::default()));
+            mat.set_mat_bgimg(Some(path));
+            let surface = ImageSurface::create(Format::ARgb32, 2, 2).unwrap();
+            let mut cache = HashMap::new();
+            let cr = cairo::Context::new(&surface).unwrap();
+            PreviewWindow::draw_bg_mat_img(&parameter, &mat, &mut cache, &cr, 0., 0., 2., 2.).unwrap();
+            assert_eq!(cache.len(), 1);
+
+            file.delete(None::<&gtk::gio::Cancellable>).unwrap();
+            preview.update_pixbuf(sno, true);
+            assert!(preview.get_buf().is_none());
+            assert!(preview.imp().scale_crop_buf.borrow().is_none());
+            assert!(PreviewWindow::draw_bg_mat_img(&parameter, &mat, &mut cache, &cr, 0., 0., 2., 2.).is_err());
+        });
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]

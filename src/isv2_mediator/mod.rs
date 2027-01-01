@@ -37,6 +37,17 @@ impl Isv2Mediator{
         }
     }
 
+    pub(crate) fn reload_scene_backgrounds(&self) {
+        self.imp().preview_window.borrow().downcast_ref::<PreviewWindow>()
+            .expect("preview window")
+            .reload_scene_background();
+        if let Some(preview) = self.imp().full_preview_window.borrow().as_ref() {
+            preview.downcast_ref::<PreviewWindow>()
+                .expect("preview window")
+                .reload_scene_background();
+        }
+    }
+
     pub(crate) fn redraw_previews(&self) {
         // Previews read text and geometry from the model when drawing the current page.
         self.imp().preview_window.borrow().downcast_ref::<PreviewWindow>()

@@ -470,11 +470,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
     */
 
     // bgimg ///////////////////////////////////////////////
-    let bgimg_box = Isv2FileDialogBox::build(root.clone(),
-                                             sno.clone(),
-                                             mediator.clone(),
-                                             parameter.clone(),
-                                             "mat-attribute-changed".to_string());
+    let bgimg_box = Isv2FileDialogBox::build(b, &root, &sno, &parameter);
 
     use AttributeField::*;
     let color_box = attribute_color(b, &root, &sno, "mat color", Color,
@@ -604,16 +600,16 @@ struct Isv2FileDialogBox{
     pub enable_check       : CheckButton,
 }
 impl Isv2FileDialogBox {
-    pub fn build(root         : Root,
-                 sno          : ScenarioNodeObject,
-                 mediator     : WeakRef<Object>,
-                 parameter    : Isv2Parameter,
-                 mediator_msg : String
-    ) -> Self{
+    fn build(
+        attributes: &ScenarioNodeAttributeBox,
+        root: &Root,
+        sno: &ScenarioNodeObject,
+        parameter: &Isv2Parameter,
+    ) -> Self {
         let file_dialog_box = Box::builder().orientation(Orientation::Horizontal).build();
         let file_dialog_label = Label::new(Some("bg img"));
         let file_dialog = FileDialog::builder().modal(true).build();
-        set_file_dialog_initial_path(&file_dialog, &sno, &parameter);
+        set_file_dialog_initial_path(&file_dialog, sno, parameter);
         let file_filter = FileFilter::new();
         file_filter.add_pixbuf_formats();
         file_filter.set_name(Some("image"));
@@ -622,78 +618,46 @@ impl Isv2FileDialogBox {
         file_dialog.set_filters(Some(&model));
         file_dialog.set_default_filter(Some(&file_filter)); // https://gitlab.gnome.org/GNOME/gtk/-/issues/6071
 
-        let bgimg = sno.get_node().get_bgimg();
-        let file_entry_str =
-            if let Some(ref p) = bgimg{
-                p.to_str().unwrap()
-            } else {
-                ""
-            };
-        let file_dialog_entry = Entry::builder()
-            .editable(false)
-            .buffer(&EntryBuffer::new(Some(file_entry_str)))
-            .build();
+        let file_dialog_entry = Entry::builder().editable(false).hexpand(true).build();
         file_dialog_entry.add_css_class("uneditable");
-        file_dialog_entry.set_hexpand(true);
+        let show_path = |entry: &Entry, path: Option<PathBuf>| {
+            entry.set_text(&path.as_deref().map(|path| path.to_string_lossy()).unwrap_or_default());
+        };
+        show_path(&file_dialog_entry, sno.get_node().get_bgimg());
+        attributes.watch_attribute(
+            AttributeField::BackgroundPath, ScenarioNode::get_background_path,
+            &file_dialog_entry, show_path,
+        );
 
         let file_dialog_button = Button::with_label("...");
         file_dialog_button.add_css_class("isv2_button");
-        file_dialog_button.connect_clicked(
-            clone!(@weak   root,
-                   @strong file_dialog,
-                   @strong file_dialog_entry,
-                   @weak   sno,
-                   @strong mediator,
-                   @strong mediator_msg => move |_b|{
-                       let root_win = root.downcast_ref::<Window>().unwrap();
-                       file_dialog.open(
-                           Some(root_win),
-                           None::<&Cancellable>,
-                           clone!(@strong file_dialog_entry,
-                                  @strong sno,
-                                  @strong mediator,
-                                  @strong mediator_msg => move|r|{
-                                      let f = if let Ok(f) = r { f } else { return; };
-                                      if sno.get_node().is_scene() {
-                                          sno.get_node().set_scene_bgimg(
-                                              Some(f.path().unwrap()))
-                                      } else if sno.get_node().is_mat() || sno.get_node().is_pmat(){
-                                          sno.get_node().set_mat_bgimg(
-                                              Some(f.path().unwrap()))
-                                      } else {
-                                          println!("(Isv2FileDialogBox) unsupported node!");
-                                          return;
-                                      }
-                                      file_dialog_entry.set_text(f.path().unwrap().to_str().unwrap());
-                                      mediator.upgrade().unwrap()
-                                          .emit_by_name::<()>(&mediator_msg, &[&sno]);
-                                  }));
-                   }));
+        let update_path = Rc::new(attributes.background_path_editor(sno, parameter));
+        file_dialog_button.connect_clicked(clone!(@weak root, @weak file_dialog_entry => move |_| {
+            let root_win = root.downcast_ref::<Window>().unwrap();
+            file_dialog.open(
+                Some(root_win),
+                None::<&Cancellable>,
+                clone!(@weak file_dialog_entry, @strong update_path => move |result| {
+                    if let Some(path) = result.ok().and_then(|file| file.path()) {
+                        update_path(Some(path.clone()));
+                        show_path(&file_dialog_entry, Some(path));
+                    }
+                }),
+            );
+        }));
 
-        //let enable_check = CheckButton::builder().active(sno.get_node().get_scene_bg_en().unwrap()).build();
-        let enable_check = CheckButton::new();
-        if (sno.get_node().is_scene() &&
-            sno.get_node().get_scene_bg_en().unwrap()) ||
-            ((sno.get_node().is_mat() || sno.get_node().is_pmat()) &&
-             sno.get_node().get_mat_bg_en().unwrap()) {
-                enable_check.set_active(true);
-            } else {
-                enable_check.set_active(false);
-            }
-
-        enable_check.connect_toggled(
-            clone!(@strong mediator,
-                   @strong sno => move|chk|{
-                       if sno.get_node().is_scene() {
-                           sno.get_node().set_scene_bg_en(chk.is_active());
-                       } else if sno.get_node().is_mat() || sno.get_node().is_pmat(){
-                           sno.get_node().set_mat_bg_en(chk.is_active());
-                       } else {
-                           println!("(Isv2FileDialogBox) unsupported node!");
-                       }
-                       mediator.upgrade().unwrap()
-                           .emit_by_name::<()>(&mediator_msg, &[&sno]);
-                   }));
+        let enable_check = CheckButton::builder()
+            .active(sno.get_node().get_background_enabled().unwrap())
+            .build();
+        let update_enabled = attributes.attribute_editor(
+            sno, AttributeField::BackgroundEnabled,
+            ScenarioNode::get_background_enabled, ScenarioNode::set_background_enabled,
+        );
+        enable_check.connect_toggled(move |check| update_enabled(check.is_active()));
+        attributes.watch_attribute(
+            AttributeField::BackgroundEnabled, ScenarioNode::get_background_enabled,
+            &enable_check, |check, enabled| check.set_active(enabled),
+        );
 
         file_dialog_box.append(&file_dialog_label);
         file_dialog_box.append(&enable_check);
@@ -1026,11 +990,7 @@ fn build_scene_attribute_box(b        : &ScenarioNodeAttributeBox,
                              temp_box : &Box,
                              parameter: Isv2Parameter) -> Widget{
     // bgimg ///////////////////////////////////////////////
-    let bgimg_box = Isv2FileDialogBox::build(root.clone(),
-                                             sno.clone(),
-                                             mediator.clone(),
-                                             parameter.clone(),
-                                             "scene-attribute-changed".to_string());
+    let bgimg_box = Isv2FileDialogBox::build(b, &root, &sno, &parameter);
 
     let bg_color_box = attribute_color(
         b, &root, &sno, "bg color", AttributeField::SceneBackgroundColor,
@@ -1181,11 +1141,31 @@ impl ScenarioNodeAttributeBox {
         *self.imp().history.borrow_mut() = Some(history);
     }
 
+    fn background_path_editor(
+        &self,
+        sno: &ScenarioNodeObject,
+        parameter: &Isv2Parameter,
+    ) -> impl Fn(Option<PathBuf>) + 'static {
+        let parameter = parameter.clone();
+        self.attribute_editor(
+            sno,
+            AttributeField::BackgroundPath,
+            move |node| {
+                let directory = parameter.property::<PathBuf>("project_dir");
+                node.get_background_path().map(|path| path.map(|path| {
+                    let path = directory.join(path);
+                    std::path::absolute(&path).unwrap_or(path)
+                }))
+            },
+            ScenarioNode::set_bgimg,
+        )
+    }
+
     fn attribute_editor<T: Clone + PartialEq + 'static>(
         &self,
         sno: &ScenarioNodeObject,
         field: AttributeField,
-        get: fn(&ScenarioNode) -> Option<T>,
+        get: impl Fn(&ScenarioNode) -> Option<T> + 'static,
         set: fn(&ScenarioNode, T),
     ) -> impl Fn(T) + 'static {
         let view = self.downgrade();
@@ -1246,12 +1226,18 @@ impl ScenarioNodeAttributeBox {
     }
 
     fn notify_attribute_changed(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
-        if field == AttributeField::PageName {
-            if let Some(mediator) = self.imp().mediator.borrow().upgrade().and_downcast::<Isv2Mediator>() {
-                mediator.refresh_node_summary(node);
+        let Some(mediator) = self.imp().mediator.borrow().upgrade().and_downcast::<Isv2Mediator>() else {
+            return;
+        };
+        match field {
+            AttributeField::PageName => mediator.refresh_node_summary(node),
+            AttributeField::BackgroundPath | AttributeField::BackgroundEnabled if node.is_scene() => {
+                if field == AttributeField::BackgroundPath {
+                    mediator.refresh_node_summary(node);
+                }
+                mediator.reload_scene_backgrounds();
             }
-        } else {
-            self.redraw_previews();
+            _ => mediator.redraw_previews(),
         }
     }
 
@@ -1315,6 +1301,98 @@ mod tests {
                 caption.next_sibling().and_downcast::<W>()
             })
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn background_history_restores_paths_and_toggles_even_after_file_removal() {
+        gtk::test_synced(|| {
+            for item in [
+                Item::Scene(Default::default()),
+                Item::Mat(Mat::default()),
+                Item::Pmat(Mat::default()),
+            ] {
+                let history = Rc::new(OperationHistory::default());
+                let attributes = ScenarioNodeAttributeBox::new();
+                attributes.set_history(history.clone());
+                let parameter = Isv2Parameter::new();
+                parameter.set_property("target_width", 32);
+                parameter.set_property("target_height", 32);
+                attributes.set_parameter(Some(parameter.clone()));
+                let window = Window::builder().child(&attributes).build();
+                let node = Rc::new(ScenarioNode::default());
+                node.set_value(item);
+                let sno = ScenarioNodeObject::new_from(node.clone());
+                let store = gio::ListStore::new::<ScenarioNodeObject>();
+                store.append(&sno);
+                let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+                let selection = SingleSelection::new(Some(tree.clone()));
+                let list = crate::sno_list::build_tree_list_view(tree, selection.clone(), history.clone());
+                let mediator = Isv2Mediator::new();
+                mediator.set_property("list_view", &list);
+                let preview = PreviewWindow::new();
+                let full = PreviewWindow::new();
+                for view in [&preview, &full] {
+                    view.set_parameter(parameter.downgrade());
+                    if node.is_scene() {
+                        view.set_sno(sno.clone());
+                    }
+                }
+                mediator.set_property("preview_window", &preview);
+                mediator.set_property("full_preview_window", Some(full.clone()));
+                attributes.set_mediator(mediator.upcast_ref::<Object>().downgrade());
+                attributes.update_item_type(selection.clone());
+                let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+                let checkbox = row_control::<CheckButton>(&panel, "bg img");
+                let path_entry = checkbox.next_sibling().and_downcast::<Entry>().unwrap();
+                let initially_enabled = checkbox.is_active();
+
+                let (file, stream) = gio::File::new_tmp(Some("isv2-background-history-XXXXXX")).unwrap();
+                stream.close(None::<&Cancellable>).unwrap();
+                let path = file.path().unwrap();
+                let image = Pixbuf::new(gtk::gdk_pixbuf::Colorspace::Rgb, false, 8, 2, 2).unwrap();
+                image.fill(0xff0000ff);
+                image.savev(&path, "png", &[]).unwrap();
+                let choose_path = attributes.background_path_editor(&sno, &parameter);
+                choose_path(Some(path.clone()));
+                if node.is_scene() {
+                    assert!(preview.get_buf().is_some());
+                    assert!(full.get_buf().is_some());
+                }
+
+                checkbox.set_active(!initially_enabled);
+                assert!(Rc::ptr_eq(&history.undo().unwrap(), &node));
+                assert_eq!(checkbox.is_active(), initially_enabled);
+                assert_eq!(node.get_bgimg(), Some(path.clone()));
+
+                file.delete(None::<&Cancellable>).unwrap();
+                assert!(history.undo().is_some());
+                assert_eq!(node.get_bgimg(), None);
+                assert!(path_entry.text().is_empty());
+                assert!(history.undo().is_none());
+                assert!(history.redo().is_some());
+                assert_eq!(node.get_bgimg(), Some(path.clone()));
+                assert_eq!(path_entry.text().as_str(), path.to_string_lossy());
+                assert!(preview.get_buf().is_none());
+                assert!(full.get_buf().is_none());
+                assert!(history.redo().is_some());
+                assert_eq!(checkbox.is_active(), !initially_enabled);
+                assert_eq!(selection.selected(), 0);
+                assert!(history.redo().is_none());
+
+                // A missing relative path still refers to the original image after Save As.
+                let directory = path.parent().unwrap();
+                parameter.set_property("project_dir", directory.to_path_buf());
+                node.set_bgimg(Some(PathBuf::from(path.file_name().unwrap())));
+                choose_path(Some(directory.join("another-background.png")));
+                let new_directory = directory.join("isv2-other-project");
+                ScenarioNode::update_bgimg_relative_path(&node, directory.to_path_buf(), &new_directory);
+                parameter.set_property("project_dir", new_directory);
+                assert!(history.undo().is_some());
+                assert_eq!(node.get_bgimg(), Some(path));
+                window.close();
+            }
+        });
     }
 
     #[test]

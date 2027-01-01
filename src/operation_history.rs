@@ -480,13 +480,11 @@ impl OperationHistory{
     }
 
     // undo ////////////////////////////////////////////////
-    pub fn undo(&self) -> bool{
-        let Some(index) = self.index.get().checked_sub(1) else {
-            return false;
-        };
+    pub fn undo(&self) -> Option<Rc<ScenarioNode>>{
+        let index = self.index.get().checked_sub(1)?;
         let entry = self.history.borrow()[index].clone();
         let h = match entry.as_ref() {
-            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index, false),
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index, false).then(|| edit.node.clone()),
             HistoryEntry::Tree(item) => item,
         };
         match h.ope.get() {
@@ -506,15 +504,14 @@ impl OperationHistory{
         self.redraw_all();
         self.notify_tree_changed();
 
-        true
+        h.new_sno.as_ref().or(h.src.sno.as_ref()).map(|sno| sno.get_node())
     }
     // redo ////////////////////////////////////////////////
-    pub fn redo(&self) -> bool{
+    pub fn redo(&self) -> Option<Rc<ScenarioNode>>{
         let index = self.index.get();
-        let entry = self.history.borrow().get(index).cloned();
-        let Some(entry) = entry else { return false; };
+        let entry = self.history.borrow().get(index).cloned()?;
         let h = match entry.as_ref() {
-            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index + 1, true),
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index + 1, true).then(|| edit.node.clone()),
             HistoryEntry::Tree(item) => item,
         };
         match h.ope.get() {
@@ -534,6 +531,6 @@ impl OperationHistory{
         self.redraw_all();
         self.notify_tree_changed();
 
-        true
+        h.new_sno.as_ref().or(h.src.sno.as_ref()).map(|sno| sno.get_node())
     }
 }

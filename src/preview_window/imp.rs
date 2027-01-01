@@ -15,6 +15,7 @@ use once_cell::sync::Lazy;
 
 use crate::drawing_util::util;
 use crate::isv2_parameter::Isv2Parameter;
+use crate::operation_history::{MatPosDim, OperationHistory};
 use crate::scenario_node::ScenarioNode;
 use crate::scenario_node_object::ScenarioNodeObject;
 use crate::status_bar::StatusBar;
@@ -29,7 +30,8 @@ pub struct PreviewWindow {
     pub(super) area_state           : Cell<util::CursorState>,
     pub(super) target_sn            : RefCell<Option<Rc<ScenarioNode>>>,
     pub(super) begin_point          : Cell<(i32, i32)>,
-    pub(super) mat_orig_point       : Cell<(i32, i32)>,
+    pub(super) mat_orig_rect        : Cell<Option<MatPosDim>>,
+    pub(super) history              : RefCell<std::rc::Weak<OperationHistory>>,
     pub(super) mediator             : RefCell<WeakRef<Object>>,
     pub(super) parameter            : RefCell<WeakRef<Isv2Parameter>>,
     pub(super) tgt_to_pwin_scale    : Cell<f64>,
@@ -82,7 +84,8 @@ impl Default for PreviewWindow {
             area_state           : util::CursorState::None.into(),
             target_sn            : RefCell::new(None),
             begin_point          : Cell::new((0,0)),
-            mat_orig_point       : Cell::new((0,0)),
+            mat_orig_rect        : Cell::new(None),
+            history              : RefCell::new(std::rc::Weak::new()),
             mediator             : RefCell::new(WeakRef::new()),
             parameter            : RefCell::new(WeakRef::new()),
             tgt_to_pwin_scale    : Cell::new(1.0),

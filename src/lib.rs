@@ -285,6 +285,7 @@ pub fn build_ui(app: &Application) {
     let pane_r = Paned::builder().wide_handle(true).orientation(Orientation::Vertical).build();
 
     let preview_window = PreviewWindow::new();
+    preview_window.set_history(&history);
     mediator.set_property("preview_window", preview_window.clone());
     preview_window.set_mediator(mediator.clone().upcast::<Object>().downgrade());
     preview_window.set_parameter(param.clone().downgrade());
@@ -450,7 +451,8 @@ pub fn build_ui(app: &Application) {
     // full screen
     let act_full_screen_preview = view_actions::act_preview(mediator.clone(),
                                                             param.clone(),
-                                                            selection_model.clone());
+                                                            selection_model.clone(),
+                                                            history.clone());
     app.add_action(&act_full_screen_preview);
     let full_screen_item = MenuItem::new(Some("full screen preview"),
                                          Some( &("app.".to_string() + view_actions::ACT_PREVIEW)));

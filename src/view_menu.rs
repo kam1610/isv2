@@ -50,13 +50,15 @@ pub mod view_actions{
     // act_preview /////////////////////////////////////////
     pub fn act_preview(mediator : Isv2Mediator,
                        parameter: Isv2Parameter,
-                       sel      : SingleSelection) -> SimpleAction{
+                       sel      : SingleSelection,
+                       history  : std::rc::Rc<crate::operation_history::OperationHistory>) -> SimpleAction{
 
         let act = SimpleAction::new(ACT_PREVIEW, None);
         act.connect_activate(move|_act, _val|{
 
             // full screen preview window //////////////////////////
             let full_preview_window = PreviewWindow::new();
+            full_preview_window.set_history(&history);
             mediator.set_property("full_preview_window", Some(full_preview_window.clone()));
             full_preview_window.set_mediator(mediator.clone().upcast::<Object>().downgrade());
             full_preview_window.set_parameter(parameter.clone().downgrade());

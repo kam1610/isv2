@@ -1,6 +1,5 @@
 pub mod actions{
 
-    use std::fs::OpenOptions;
     use std::io::BufReader;
     use std::io;
     use std::path::PathBuf;
@@ -158,12 +157,18 @@ pub mod actions{
             // write project.json
             let param_ser = Isv2ParameterSerde::from(&param);
             let prj_ser   = ProjectFileSerde::from(param_ser, sn_ser);
-            let out_file  = {
-                if let Ok(f) = OpenOptions::new().read(false).write(true).create(true).open(file.path().unwrap()) { f }
-                else { return; } };
-            let mut isv2ser = serde_json::ser::Serializer::with_formatter(out_file, Isv2Formatter::new());
-            if let Err(_) = prj_ser.serialize(&mut isv2ser){
-                println!("(dialog_save_func) write failed! {:?}, {:?}", file.path().unwrap(), file);
+            let mut contents = Vec::new();
+            let mut serializer = serde_json::ser::Serializer::with_formatter(
+                &mut contents, Isv2Formatter::new(),
+            );
+            if let Err(err) = prj_ser.serialize(&mut serializer) {
+                eprintln!("Failed to serialize {}: {err}", file.parse_name());
+                return;
+            }
+            if let Err(err) = file.replace_contents(
+                &contents, None, false, gio::FileCreateFlags::NONE, None::<&Cancellable>,
+            ) {
+                eprintln!("Failed to save {}: {err}", file.parse_name());
             }
         })
     }
@@ -298,5 +303,39 @@ pub mod actions{
 
         });
         act_export_img
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn saving_a_shorter_project_replaces_the_entire_file() {
+            let (file, stream) = File::new_tmp(Some("isv2-project-XXXXXX")).unwrap();
+            stream.close(None::<&Cancellable>).unwrap();
+            let path = file.path().unwrap();
+            let store = ListStore::new::<ScenarioNodeObject>();
+            let node = Rc::new(ScenarioNode::default());
+            node.set_value(crate::scenario_node::Item::Page(crate::scenario_node::Page {
+                name: "old page content ".repeat(128),
+            }));
+            store.append(&ScenarioNodeObject::new_from(node));
+            let parameter = Isv2Parameter::new();
+
+            dialog_save_func(store.clone(), parameter.clone())(Ok(file.clone()));
+            let original = std::fs::read(&path).unwrap();
+            store.remove_all();
+            dialog_save_func(store, parameter)(Ok(file.clone()));
+            let updated = std::fs::read(&path).unwrap();
+            file.delete(None::<&Cancellable>).unwrap();
+
+            let original_project: ProjectFileSerde = serde_json::from_slice(&original).unwrap();
+            assert_eq!(original_project.sn_ser.unwrap().len(), 1);
+            assert!(updated.len() < original.len());
+            let updated_project: ProjectFileSerde = serde_json::from_slice(&updated).unwrap();
+            assert!(updated_project.sn_ser.is_none());
+            assert!(!updated.windows(b"old page content".len())
+                .any(|part| part == b"old page content"));
+        }
     }
 }

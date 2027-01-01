@@ -15,6 +15,8 @@ pub struct ScenarioNodeObject {
     pub(super) node: RefCell<Rc<ScenarioNode>>,
     #[property(get, set)]
     pub seq: Cell<i32>,
+    #[property(name = "summary", get = |this: &Self| this.node.borrow().summary_str(), type = String)]
+    summary: std::marker::PhantomData<String>,
 }
 
 #[glib::object_subclass]

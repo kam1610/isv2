@@ -8,6 +8,8 @@ use gtk::TreeListRow;
 use gtk::prelude::Cast;
 use gtk::prelude::ListModelExt;
 use crate::scenario_node::BranchType;
+use crate::scenario_text_view::ScenarioTextView;
+use crate::scenario_node_attribute_box::ScenarioNodeAttributeBox;
 use crate::scenario_node::ScenarioNode;
 use crate::scenario_node_object::ScenarioNodeObject;
 use crate::scenario_node_object::add_child;
@@ -105,23 +107,43 @@ impl OperationHistoryItem{
     }
 }
 
-pub struct OperationHistory{
-    history: RefCell<Vec<OperationHistoryItem>>,
-    index  : Cell<i32>,
-    lv     : RefCell<Option<Rc<ListView>>>,
-    size   : Cell<i32>,
+pub(crate) type MatPosDim = (i32, i32, i32, i32);
+
+struct ValueChange<T> {
+    before: T,
+    after: T,
 }
 
-impl Default for OperationHistory{
-    fn default() -> Self{
-        OperationHistory{
-            history: RefCell::new(Vec::new()),
-            index  : Cell::new(0),
-            lv     : RefCell::new(None),
-            size   : Cell::new(0),
-        }
+impl<T> ValueChange<T> {
+    fn value(&self, redo: bool) -> &T {
+        if redo { &self.after } else { &self.before }
     }
 }
+
+enum NodeChange {
+    Text(ValueChange<String>),
+    PosDim(ValueChange<MatPosDim>),
+}
+
+struct NodeEdit {
+    node: Rc<ScenarioNode>,
+    change: NodeChange,
+}
+
+enum HistoryEntry {
+    Tree(OperationHistoryItem),
+    Node(NodeEdit),
+}
+
+#[derive(Default)]
+pub struct OperationHistory {
+    history: RefCell<Vec<Rc<HistoryEntry>>>,
+    index: Cell<usize>,
+    lv: RefCell<Option<Rc<ListView>>>,
+    text_view: gtk::glib::WeakRef<ScenarioTextView>,
+    attribute_box: gtk::glib::WeakRef<ScenarioNodeAttributeBox>,
+}
+
 // undo_remove /////////////////////////////////////////////
 fn undo_remove(h: &OperationHistoryItem){
     let src_store        = h.src.store.as_ref().unwrap();
@@ -337,27 +359,79 @@ fn redo_mv_to_parent(h: &OperationHistoryItem){
 impl OperationHistory{
     // new /////////////////////////////////////////////////
     pub fn new(lv: ListView) -> OperationHistory{
-        let oh=  OperationHistory {
-            history: RefCell::new(Vec::new()),
-            index  : Cell::new(0),
-            size   : Cell::new(0),
-            lv     : RefCell::new(Some(lv.clone().into())),
-        };
-        oh
+        let history = Self::default();
+        history.set_list_view(lv);
+        history
     }
     pub fn set_list_view(&self, lv: ListView){
         *self.lv.borrow_mut() = Some(Rc::new(lv));
     }
-    // push ////////////////////////////////////////////////
-    pub fn push(&self, oh: OperationHistoryItem) {
-        if self.history.borrow().len() > (self.index.get() as usize){
-            self.history.borrow_mut().resize( self.index.get() as usize,
-                                              OperationHistoryItem::default() );
-        }
-        self.history.borrow_mut().push(oh);
-        self.index.set( self.index.get() + 1 ); // index indicates lates empty slot
-        self.size.set( self.index.get() );
+
+    pub(crate) fn set_text_view(&self, view: &ScenarioTextView) {
+        self.text_view.set(Some(view));
     }
+
+    pub(crate) fn set_attribute_box(&self, view: &ScenarioNodeAttributeBox) {
+        self.attribute_box.set(Some(view));
+    }
+
+    pub fn push(&self, item: OperationHistoryItem) {
+        self.push_entry(HistoryEntry::Tree(item));
+    }
+
+    pub(crate) fn push_text(&self, node: Rc<ScenarioNode>, before: String, after: String) {
+        self.push_node_edit(node, NodeChange::Text(ValueChange { before, after }));
+    }
+
+    pub(crate) fn push_pos_dim(&self, node: Rc<ScenarioNode>, before: MatPosDim, after: MatPosDim) {
+        self.push_node_edit(node, NodeChange::PosDim(ValueChange { before, after }));
+    }
+
+    fn push_node_edit(&self, node: Rc<ScenarioNode>, change: NodeChange) {
+        self.push_entry(HistoryEntry::Node(NodeEdit { node, change }));
+    }
+
+    fn push_entry(&self, entry: HistoryEntry) {
+        let mut history = self.history.borrow_mut();
+        history.truncate(self.index.get());
+        history.push(Rc::new(entry));
+        self.index.set(history.len());
+    }
+
+    pub(crate) fn clear(&self) {
+        self.history.borrow_mut().clear();
+        self.index.set(0);
+    }
+
+    fn apply_node_edit(&self, edit: &NodeEdit, index: usize, redo: bool) -> bool {
+        if edit.node.get_mat_pos_dim().is_none() {
+            return false;
+        }
+
+        match &edit.change {
+            NodeChange::Text(change) => edit.node.set_mat_text(change.value(redo)),
+            NodeChange::PosDim(change) => {
+                let &(x, y, w, h) = change.value(redo);
+                edit.node.set_mat_pos_dim(x, y, w, h);
+            }
+        }
+        self.index.set(index);
+
+        match &edit.change {
+            NodeChange::Text(_) => {
+                if let Some(view) = self.text_view.upgrade() {
+                    view.refresh_text(&edit.node);
+                }
+            }
+            NodeChange::PosDim(_) => {
+                if let Some(view) = self.attribute_box.upgrade() {
+                    view.refresh_pos_dim(&edit.node);
+                }
+            }
+        }
+        true
+    }
+
     // redraw_all //////////////////////////////////////////
     pub fn redraw_all(&self){
         let list_model= self.lv.borrow().as_ref().unwrap().as_ref().model().unwrap() // SelectionModel
@@ -372,45 +446,54 @@ impl OperationHistory{
 
     // undo ////////////////////////////////////////////////
     pub fn undo(&self) -> bool{
-        if self.index.get() <= 0 {
-            return false; }
-        self.index.set( self.index.get() - 1); // decrement before get
-        let h= &self.history.borrow()[self.index.get() as usize];
+        let Some(index) = self.index.get().checked_sub(1) else {
+            return false;
+        };
+        let entry = self.history.borrow()[index].clone();
+        let h = match entry.as_ref() {
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index, false),
+            HistoryEntry::Tree(item) => item,
+        };
         match h.ope.get() {
-            Operation::Remove             => undo_remove(&h),
-            Operation::AddNeighbor        => undo_add_neighbor(&h),
-            Operation::AddChild           => undo_add_child(&h),
-            Operation::AddRoot            => undo_add_root(&h),
-            Operation::MvToParentNeighbor => undo_mv_to_parent_neighbor(&h),
-            Operation::MvToDestNeighbor   => undo_mv_to_dest_neighbor(&h),
-            Operation::MvToParentChild    => undo_mv_to_parent_child(&h),
-            Operation::MvToDestChild      => undo_mv_to_dest_child(&h),
-            Operation::MvToParent         => undo_mv_to_parent(&h),
+            Operation::Remove             => undo_remove(h),
+            Operation::AddNeighbor        => undo_add_neighbor(h),
+            Operation::AddChild           => undo_add_child(h),
+            Operation::AddRoot            => undo_add_root(h),
+            Operation::MvToParentNeighbor => undo_mv_to_parent_neighbor(h),
+            Operation::MvToDestNeighbor   => undo_mv_to_dest_neighbor(h),
+            Operation::MvToParentChild    => undo_mv_to_parent_child(h),
+            Operation::MvToDestChild      => undo_mv_to_dest_child(h),
+            Operation::MvToParent         => undo_mv_to_parent(h),
             _ => ()
         }
 
+        self.index.set(index);
         self.redraw_all();
 
         true
     }
     // redo ////////////////////////////////////////////////
     pub fn redo(&self) -> bool{
-        if self.index.get() >= self.size.get() {
-            return false; }
-        let h= &self.history.borrow()[self.index.get() as usize];
+        let index = self.index.get();
+        let entry = self.history.borrow().get(index).cloned();
+        let Some(entry) = entry else { return false; };
+        let h = match entry.as_ref() {
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index + 1, true),
+            HistoryEntry::Tree(item) => item,
+        };
         match h.ope.get() {
-            Operation::Remove             => redo_remove(&h),
-            Operation::AddNeighbor        => redo_add_neighbor(&h),
-            Operation::AddChild           => redo_add_child(&h),
-            Operation::AddRoot            => redo_add_root(&h),
-            Operation::MvToParentNeighbor => redo_mv_to_parent_neighbor(&h),
-            Operation::MvToDestNeighbor   => redo_mv_to_dest_neighbor(&h),
-            Operation::MvToParentChild    => redo_mv_to_parent_child(&h),
-            Operation::MvToDestChild      => redo_mv_to_dest_child(&h),
-            Operation::MvToParent         => redo_mv_to_parent(&h),
+            Operation::Remove             => redo_remove(h),
+            Operation::AddNeighbor        => redo_add_neighbor(h),
+            Operation::AddChild           => redo_add_child(h),
+            Operation::AddRoot            => redo_add_root(h),
+            Operation::MvToParentNeighbor => redo_mv_to_parent_neighbor(h),
+            Operation::MvToDestNeighbor   => redo_mv_to_dest_neighbor(h),
+            Operation::MvToParentChild    => redo_mv_to_parent_child(h),
+            Operation::MvToDestChild      => redo_mv_to_dest_child(h),
+            Operation::MvToParent         => redo_mv_to_parent(h),
             _ => ()
         }
-        self.index.set( self.index.get() + 1 ); // increment after operation
+        self.index.set(index + 1);
 
         self.redraw_all();
 

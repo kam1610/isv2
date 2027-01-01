@@ -933,6 +933,7 @@ impl PreviewWindow {
     }
     // unset_sno ///////////////////////////////////////////
     pub fn unset_sno(&self){
+        self.imp().sno.borrow_mut().take();
         self.imp().area.borrow_mut().clear();
         *self.imp().buf.borrow_mut() = None;
         *self.imp().scale_crop_buf.borrow_mut() = None;

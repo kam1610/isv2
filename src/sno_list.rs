@@ -436,12 +436,13 @@ pub fn build_tree_list_view(tree_list_model: TreeListModel,
     factory.connect_setup(move |_, list_item| {
         let expander= TreeExpander::new();
         let label   = Label::new(None);
-        list_item
-            .downcast_ref::<ListItem>()
-            .expect("Needs to be ListItem")
-            .set_child(Some(&expander)); // list_item の child は expander
+        let list_item = list_item.downcast_ref::<ListItem>().expect("Needs to be ListItem");
+        list_item.set_child(Some(&expander));
         expander.set_child(Some(&label));
-
+        gtk::PropertyExpression::new(ListItem::static_type(), gtk::Expression::NONE, "item")
+            .chain_property::<TreeListRow>("item")
+            .chain_property::<ScenarioNodeObject>("summary")
+            .bind(&label, "label", Some(list_item));
     });
     // teardown ////////////////////////////////////////////
     factory.connect_teardown(clone!(
@@ -465,18 +466,8 @@ pub fn build_tree_list_view(tree_list_model: TreeListModel,
             .item().and_downcast::<TreeListRow>().expect("TreeListRow is expected");
 
         expander.set_list_row( Some(&tree_list_row) );
-
-        // configure label content ///////////////////////
-        let scn_object = tree_list_row
-            .item()
-            .and_downcast::<ScenarioNodeObject>()
-            .expect("ScenarioNodeObject is expected");
-
-        // for debug
-        // label.set_label( &(format!("{}",scn_object.get_node()) +
-        //                    ",seq:" +
-        //                    &scn_object.get_seq().to_string()) );
-        label.set_label( &scn_object.get_node().summary_str() );
+        let sno = tree_list_row.item().and_downcast::<ScenarioNodeObject>().expect("scenario node");
+        label.set_label(&sno.get_node().summary_str());
 
         label.set_xalign(0.0);
         label.set_vexpand(true); label.set_hexpand(true);

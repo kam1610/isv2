@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use once_cell::sync::Lazy;
@@ -23,11 +23,12 @@ use crate::scenario_node_object::ScenarioNodeObject;
 // #[properties(wrapper=super::ScenarioNodeAttributeBox)]
 pub struct ScenarioNodeAttributeBox {
     pub(super) sno              : RefCell<Option<ScenarioNodeObject>>,
-    pub(super) _history         : RefCell<Option<Rc<OperationHistory>>>,
+    pub(super) history         : RefCell<Option<Rc<OperationHistory>>>,
     pub(super) _root_store      : RefCell<Option<gio::ListStore>>,
     pub(super) contents_box     : RefCell<Option<gtk::Box>>,
     pub(super) mediator         : RefCell<WeakRef<Object>>,
     pub(super) parameter        : RefCell<Option<Isv2Parameter>>,
+    pub(super) syncing_pos_dim: Cell<bool>,
     pub(super) mat_posdim_entry : WeakRef<Entry>,
     pub(super) focus_tag        : RefCell<Option<Widget>>,
 }
@@ -73,11 +74,12 @@ impl Default for ScenarioNodeAttributeBox {
     fn default() -> Self{
         ScenarioNodeAttributeBox{
             sno              : RefCell::new(None),
-            _history         : RefCell::new(None),
+            history         : RefCell::new(None),
             _root_store      : RefCell::new(None),
             contents_box     : RefCell::new(None),
             mediator         : RefCell::new(WeakRef::new()),
             parameter        : RefCell::new(None),
+            syncing_pos_dim : Cell::new(false),
             mat_posdim_entry : WeakRef::new(),
             focus_tag        : RefCell::new(None),
         }

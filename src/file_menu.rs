@@ -4,6 +4,7 @@ pub mod actions{
     use std::io::BufReader;
     use std::io;
     use std::path::PathBuf;
+    use std::rc::Rc;
 
     use gtk::FileDialog;
     use gtk::FileFilter;
@@ -24,6 +25,7 @@ pub mod actions{
     use crate::isv2_mediator::Isv2Mediator;
     use crate::isv2_parameter::Isv2Parameter;
     use crate::isv2_parameter::Isv2ParameterSerde;
+    use crate::operation_history::OperationHistory;
     use crate::preview_window::PreviewWindow;
     use crate::scenario_node::ScenarioNode;
     use crate::scenario_node::ScenarioNodeSerde;
@@ -194,7 +196,8 @@ pub mod actions{
     fn dialog_open_func(store     : ListStore,
                         param     : Isv2Parameter,
                         mediator  : Isv2Mediator,
-                        selection : SingleSelection
+                        selection : SingleSelection,
+                        history   : Rc<OperationHistory>
     ) -> Box<dyn FnOnce(Result<File, Error>) + 'static>{
         Box::new( move|result| {
             let     file      = if let Ok(f) = result { f } else { return; };
@@ -231,16 +234,15 @@ pub mod actions{
             param.copy_from_serde(&prj_ser.param_ser);
 
             // deserialize of store
+            history.clear();
             store.remove_all();
             if let Some(sn_tree) = prj_ser.sn_ser {
                 if let Some(sn_rev) = ScenarioNode::from_serde(sn_tree){
                     let root_sno = ScenarioNodeObject::new_from(sn_rev);
                     tree_manipulate::append_neighbors( &store, root_sno.get_node(), 0);
-                    mediator.emit_by_name::<()>("sno-selected", &[&selection]);
-                } else {
-                    mediator.emit_by_name::<()>("unset-sno", &[&selection]);
                 }
             }
+            mediator.emit_by_name::<()>("sno-selected", &[&selection]);
         })
     }
     // act_open_func ///////////////////////////////////////
@@ -248,6 +250,7 @@ pub mod actions{
                      param     : Isv2Parameter,
                      mediator  : Isv2Mediator,
                      selection : SingleSelection,
+                     history   : Rc<OperationHistory>,
                      pwin : impl IsA<Window>) -> Box<dyn Fn(&SimpleAction, Option<&Variant>) + 'static>{
         Box::new( move|_act, _val|{
             let file_dialog = project_file_dialog(param.clone());
@@ -256,7 +259,8 @@ pub mod actions{
                              dialog_open_func(store.clone(),
                                               param.clone(),
                                               mediator.clone(),
-                                              selection.clone()));
+                                              selection.clone(),
+                                              history.clone()));
         })
     }
     // act_file_open ///////////////////////////////////////
@@ -264,6 +268,7 @@ pub mod actions{
                          param     : Isv2Parameter,
                          mediator  : Isv2Mediator,
                          selection : SingleSelection,
+                         history   : Rc<OperationHistory>,
                          pwin : impl IsA<Window>
     ) -> SimpleAction{
         let act_open = SimpleAction::new(ACT_FILE_OPEN, None);
@@ -271,6 +276,7 @@ pub mod actions{
                                                 param,
                                                 mediator,
                                                 selection,
+                                                history,
                                                 pwin));
 
         act_open

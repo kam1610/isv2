@@ -1,6 +1,7 @@
 use std::rc::Rc;
 use std::cell::{RefCell,Cell};
-use gtk::gio;
+use gtk::{gdk, gio, glib, EventControllerKey, PropagationPhase};
+use gtk::prelude::EventControllerExt;
 use gtk::ListView;
 use gtk::SingleSelection;
 use gtk::TreeListModel;
@@ -16,6 +17,28 @@ use crate::scenario_node_object::add_child;
 use crate::scenario_node_object::add_neighbor;
 use crate::scenario_node_object::adj_seq;
 use crate::scenario_node_object::remove_node;
+
+pub(crate) fn history_keys(history: &Rc<OperationHistory>) -> EventControllerKey {
+    let keys = EventControllerKey::new();
+    keys.set_propagation_phase(PropagationPhase::Capture);
+    let history = Rc::downgrade(history);
+    keys.connect_key_pressed(move |_, key, _, state| {
+        let modifiers = state & gtk::accelerator_get_default_mod_mask();
+        let control = gdk::ModifierType::CONTROL_MASK;
+        let redo = control | gdk::ModifierType::SHIFT_MASK;
+        if key.to_lower() != gdk::Key::z || (modifiers != control && modifiers != redo) {
+            return glib::Propagation::Proceed;
+        }
+        let Some(history) = history.upgrade() else { return glib::Propagation::Proceed; };
+        if modifiers == redo {
+            history.redo();
+        } else {
+            history.undo();
+        }
+        glib::Propagation::Stop
+    });
+    keys
+}
 
 // operation_history
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,6 +165,7 @@ pub struct OperationHistory {
     lv: RefCell<Option<Rc<ListView>>>,
     text_view: gtk::glib::WeakRef<ScenarioTextView>,
     attribute_box: gtk::glib::WeakRef<ScenarioNodeAttributeBox>,
+    tree_changed: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 // undo_remove /////////////////////////////////////////////
@@ -375,8 +399,19 @@ impl OperationHistory{
         self.attribute_box.set(Some(view));
     }
 
+    pub(crate) fn set_tree_changed(&self, callback: impl Fn() + 'static) {
+        *self.tree_changed.borrow_mut() = Some(Box::new(callback));
+    }
+
+    fn notify_tree_changed(&self) {
+        if let Some(callback) = self.tree_changed.borrow().as_ref() {
+            callback();
+        }
+    }
+
     pub fn push(&self, item: OperationHistoryItem) {
         self.push_entry(HistoryEntry::Tree(item));
+        self.notify_tree_changed();
     }
 
     pub(crate) fn push_text(&self, node: Rc<ScenarioNode>, before: String, after: String) {
@@ -469,6 +504,7 @@ impl OperationHistory{
 
         self.index.set(index);
         self.redraw_all();
+        self.notify_tree_changed();
 
         true
     }
@@ -496,6 +532,7 @@ impl OperationHistory{
         self.index.set(index + 1);
 
         self.redraw_all();
+        self.notify_tree_changed();
 
         true
     }

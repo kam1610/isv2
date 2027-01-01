@@ -5,7 +5,7 @@ use std::rc::Rc;
 use glib::{clone, closure_local, WeakRef};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
-use gtk::{gdk, glib, EventControllerKey, PropagationPhase, SingleSelection, TreeListRow};
+use gtk::{glib, SingleSelection, TreeListRow};
 
 use crate::isv2_mediator::Isv2Mediator;
 use crate::operation_history::OperationHistory;
@@ -26,6 +26,7 @@ impl ScenarioTextView {
     pub(crate) fn set_history(&self, history: Rc<OperationHistory>) {
         // Use the same history for the toolbar and keyboard.
         self.buffer().set_enable_undo(false);
+        self.add_controller(crate::operation_history::history_keys(&history));
         history.set_text_view(self);
         *self.imp().history.borrow_mut() = Some(history);
     }
@@ -127,27 +128,6 @@ impl ScenarioTextView {
                 obj.commit_text();
             }
         }));
-
-        let keys = EventControllerKey::new();
-        keys.set_propagation_phase(PropagationPhase::Capture);
-        keys.connect_key_pressed(clone!(@weak obj => @default-return glib::Propagation::Proceed, move |_, key, _, state| {
-            let modifiers = state & gtk::accelerator_get_default_mod_mask();
-            let control = gdk::ModifierType::CONTROL_MASK;
-            let redo = control | gdk::ModifierType::SHIFT_MASK;
-            if key.to_lower() != gdk::Key::z || (modifiers != control && modifiers != redo) {
-                return glib::Propagation::Proceed;
-            }
-            let Some(history) = obj.imp().history.borrow().clone() else {
-                return glib::Propagation::Proceed;
-            };
-            if modifiers == redo {
-                history.redo();
-            } else {
-                history.undo();
-            }
-            glib::Propagation::Stop
-        }));
-        obj.add_controller(keys);
 
         obj
     }

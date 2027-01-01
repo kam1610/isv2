@@ -138,6 +138,9 @@ pub fn build_ui(app: &Application) {
     mediator.set_property("list_view", list_view.clone());
 
     history.set_list_view(list_view.clone());
+    list_view.add_controller(operation_history::history_keys(&history));
+
+    mediator.watch_tree_history(&history, &selection_model);
 
     let drop_target= DropTarget::new( ListItem::static_type(), DragAction::COPY);
     drop_target.connect_drop(|d, v, x, y|{

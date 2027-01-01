@@ -275,7 +275,7 @@ impl PreviewWindow {
             "mat-attribute-changed",
             false,
             closure_local!(|w: Self, sno: ScenarioNodeObject| {
-                w.update_mat(sno.clone(), true); // force update
+                w.update_mat(sno);
                 w.queue_draw();
             }),
         );
@@ -890,52 +890,93 @@ impl PreviewWindow {
             }
         }
     }
-    pub fn update_mat(&self, sno: ScenarioNodeObject, force_update: bool) -> bool{
-        let scene_node =
-            if let Some(p) = ScenarioNode::get_belong_scene(&sno.get_node()) { p } // detects scene
-            else { println!("the scene to which new node belongs was not found!"); return false; };
-
-        let page_node =
-            if let Some(p) = ScenarioNode::get_belong_page(&sno.get_node()) { p } // detects page or pmat
-            else { println!("the page to which new node belongs was not found!"); return false; };
-
-        if let Some(current_page) = self.imp().sno.borrow().as_ref(){
-            if let Some(current_page_sn) = ScenarioNode::get_belong_page(&current_page.get_node()){
-                if Rc::ptr_eq( &current_page_sn, &page_node) && !force_update {
-                    return false;
-                }
-            }
-        }
-        // handles mat /////////////////////////////////////
-        self.imp().area.borrow_mut().clear();
-
-        Self::collect_mats_in_scene(&scene_node, &mut(*self.imp().area.borrow_mut()));
-        Self::collect_mats(&page_node, &mut(*self.imp().area.borrow_mut()));
-        true
-    }
-    // clear_mat_on_scene_node /////////////////////////////
-    fn clear_mat_on_scene_node(&self, sno: ScenarioNodeObject) -> bool{
-        if let Item::Scene(_) = *sno.get_node().value.borrow(){
-            self.imp().area.borrow_mut().clear();
-            true
-        } else {
-            false
+    fn update_mat(&self, sno: ScenarioNodeObject) {
+        let node = sno.get_node();
+        let mut area = self.imp().area.borrow_mut();
+        area.clear();
+        if let (Some(scene), Some(page)) = (
+            ScenarioNode::get_belong_scene(&node),
+            ScenarioNode::get_belong_page(&node),
+        ) {
+            Self::collect_mats_in_scene(&scene, &mut area);
+            Self::collect_mats(&page, &mut area);
         }
     }
-    // set_sno /////////////////////////////////////////////
-    pub fn set_sno(&self, sno: ScenarioNodeObject){
-        let res1 = self.update_pixbuf(sno.clone(), false);
-        let res2 = self.update_mat(sno.clone(), false);
-        let res3 = self.clear_mat_on_scene_node(sno.clone());
-        if  res1 || res2 || res3{
-            self.queue_draw(); }
+
+    pub fn set_sno(&self, sno: ScenarioNodeObject) {
+        self.update_pixbuf(sno.clone(), false);
+        self.update_mat(sno.clone());
         *self.imp().sno.borrow_mut() = Some(sno);
+        self.queue_draw();
     }
+
     // unset_sno ///////////////////////////////////////////
     pub fn unset_sno(&self){
         self.imp().sno.borrow_mut().take();
         self.imp().area.borrow_mut().clear();
         *self.imp().buf.borrow_mut() = None;
         *self.imp().scale_crop_buf.borrow_mut() = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::isv2_mediator::Isv2Mediator;
+    use crate::operation_history::{history_keys, OperationHistory};
+    use crate::sno_list::build_tree_list_view;
+    use crate::tree_util::tree_manipulate::{act_tree_node_add, ActTreeNodeAddCmd};
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn first_mat_is_visible_and_disappears_after_undo() {
+        gtk::test_synced(|| {
+            let store = gtk::gio::ListStore::new::<ScenarioNodeObject>();
+            let scene = Rc::new(ScenarioNode::default());
+            scene.set_value(Item::Scene(Default::default()));
+            store.append(&ScenarioNodeObject::new_from(scene));
+            let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+            let selection = SingleSelection::new(Some(tree.clone()));
+            let history = Rc::new(OperationHistory::default());
+            let list = build_tree_list_view(tree, selection.clone(), history.clone());
+            history.set_list_view(list.clone());
+            let keys = history_keys(&history);
+            list.add_controller(keys.clone());
+            let parameter = crate::isv2_parameter::Isv2Parameter::new();
+            let preview = PreviewWindow::new();
+            preview.set_parameter(parameter.downgrade());
+            let mediator = Isv2Mediator::new();
+            mediator.set_property("preview_window", &preview);
+            mediator.watch_tree_history(&history, &selection);
+            let flush = || while glib::MainContext::default().iteration(false) {};
+            let press = |modifiers| {
+                assert!(keys.emit_by_name::<bool>("key-pressed", &[&gtk::gdk::Key::z, &0u32, &modifiers]));
+            };
+            let ctrl = gtk::gdk::ModifierType::CONTROL_MASK;
+            let redo = ctrl | gtk::gdk::ModifierType::SHIFT_MASK;
+            let add = act_tree_node_add(selection.clone(), history.clone());
+
+            flush();
+            add.activate(Some(&(ActTreeNodeAddCmd::Page as i32).to_variant()));
+            flush();
+            add.activate(Some(&(ActTreeNodeAddCmd::Mat as i32).to_variant()));
+            flush();
+            assert_eq!(preview.imp().area.borrow().len(), 1);
+
+            add.activate(Some(&(ActTreeNodeAddCmd::Page as i32).to_variant()));
+            selection.set_selected(1);
+            press(ctrl);
+            press(ctrl);
+            flush();
+            assert_eq!(selection.n_items(), 2);
+            assert!(preview.imp().area.borrow().is_empty());
+
+            press(redo);
+            press(redo);
+            selection.set_selected(1);
+            flush();
+            assert_eq!(selection.n_items(), 4);
+            assert_eq!(preview.imp().area.borrow().len(), 1);
+        });
     }
 }

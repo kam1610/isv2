@@ -146,6 +146,7 @@ impl<T> ValueChange<T> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum AttributeField {
     PageName,
+    SceneBackgroundColor,
     Color,
     Round,
     TextPosition,
@@ -476,6 +477,7 @@ impl OperationHistory{
     fn apply_node_edit(&self, edit: &NodeEdit, index: usize, redo: bool) -> bool {
         let compatible = match edit.change {
             NodeChange::Attribute(AttributeField::PageName, _) => edit.node.is_page(),
+            NodeChange::Attribute(AttributeField::SceneBackgroundColor, _) => edit.node.is_scene(),
             _ => edit.node.is_mat() || edit.node.is_pmat(),
         };
         if !compatible {

@@ -434,7 +434,7 @@ fn appearance_entry<T: Clone + PartialEq + 'static>(
     (row, label, entry)
 }
 
-fn appearance_color(
+fn attribute_color(
     b: &ScenarioNodeAttributeBox,
     root: &Root,
     sno: &ScenarioNodeObject,
@@ -477,7 +477,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                                              "mat-attribute-changed".to_string());
 
     use AttributeField::*;
-    let color_box = appearance_color(b, &root, &sno, "mat color", Color,
+    let color_box = attribute_color(b, &root, &sno, "mat color", Color,
         ScenarioNode::get_mat_rgba, ScenarioNode::set_mat_rgba);
     let posdim_box = Isv2PosDimBox::build(b, sno.clone());
     let (text_pos_box, text_pos_label, text_pos_entry) = appearance_entry(
@@ -513,14 +513,14 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
         button.set_font_desc(&format_font(font));
     });
 
-    let font_color_box = appearance_color(b, &root, &sno, "font color", FontColor,
+    let font_color_box = attribute_color(b, &root, &sno, "font color", FontColor,
         ScenarioNode::get_mat_font_rgba, ScenarioNode::set_mat_font_rgba);
     let update_weight = b.attribute_editor(&sno, FontWeight,
         ScenarioNode::get_mat_font_weight, ScenarioNode::set_mat_font_weight);
     let (font_weight_box, weight_dropdown) = font_weight_select_box(sno.clone(), update_weight);
     b.watch_attribute(FontWeight, ScenarioNode::get_mat_font_weight, &weight_dropdown,
         |dropdown, weight| select_font_weight(dropdown, &weight));
-    let font_color_box_2 = appearance_color(b, &root, &sno, "font stroke", StrokeColor,
+    let font_color_box_2 = attribute_color(b, &root, &sno, "font stroke", StrokeColor,
         ScenarioNode::get_mat_font_rgba_2, ScenarioNode::set_mat_font_rgba_2);
     let (outl_box, outl_label, outl_entry) = appearance_entry(
         b, &sno, "font outline", StrokeWidth,
@@ -1018,7 +1018,8 @@ fn set_file_dialog_initial_path(file_dialog: &FileDialog,
         }
     }
 }
-fn build_scene_attribute_box(sno      : ScenarioNodeObject,
+fn build_scene_attribute_box(b        : &ScenarioNodeAttributeBox,
+                             sno      : ScenarioNodeObject,
                              root     : Root,
                              mediator : WeakRef<Object>,
                              store    : gio::ListStore,
@@ -1031,20 +1032,10 @@ fn build_scene_attribute_box(sno      : ScenarioNodeObject,
                                              parameter.clone(),
                                              "scene-attribute-changed".to_string());
 
-    // bg color //////////////////////////////////////////
-    // Isv2ColorBox will emits "mat-attribute-changed" to mediator,
-    // but in this case "scene-attribute-changed" should be emitted.
-    // Although, "fill background" process is executed in a path of
-    // "mat-attribute-changed" -> queue_draw -> set_draw_func,
-    // then the background color is updated expectedly.
-    // TODO: add an argument of message type to Isv2ColorBox::build
-    let update_bg_color = clone!(@weak store, @strong mediator => move |sno: ScenarioNodeObject, color| {
-        sno.get_node().set_scene_bg_rgba(color);
-        store.items_changed(sno.get_seq() as u32, 1, 1);
-        mediator.upgrade().unwrap().emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-    });
-    let bg_color_box = Isv2ColorBox::build(root.clone(), "bg color", sno.clone(),
-        &sno.get_node().get_scene_bg_rgba().unwrap(), update_bg_color);
+    let bg_color_box = attribute_color(
+        b, &root, &sno, "bg color", AttributeField::SceneBackgroundColor,
+        ScenarioNode::get_scene_bg_rgba, ScenarioNode::set_scene_bg_rgba,
+    );
     // crop editor /////////////////////////////////////////
     let crop_editor = Isv2CropEditor::build( mediator.clone(),
                                              sno.clone(),
@@ -1138,7 +1129,7 @@ fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
             *b.imp().focus_tag.borrow_mut() = Some(focus_tag);
         },
         scenario_node::Item::Scene(_) => {
-            let focus_tag = build_scene_attribute_box(sno,
+            let focus_tag = build_scene_attribute_box(&b, sno,
                                                       b.root().unwrap(),
                                                       b.imp().mediator.borrow().clone(),
                                                       store,
@@ -1208,7 +1199,12 @@ impl ScenarioNodeAttributeBox {
             if before == after {
                 return;
             }
-            set(&node, after.clone());
+            set(&node, after);
+            // Record the stored value, including any normalization by the setter.
+            let Some(after) = get(&node) else { return; };
+            if before == after {
+                return;
+            }
             if let Some(history) = view.imp().history.borrow().as_ref() {
                 history.push_attribute(node.clone(), field, before, after, set);
             }
@@ -1319,6 +1315,60 @@ mod tests {
                 caption.next_sibling().and_downcast::<W>()
             })
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn scene_background_color_undo_redo_restores_rgb_and_the_active_field() {
+        gtk::test_synced(|| {
+            let history = Rc::new(OperationHistory::default());
+            let attributes = ScenarioNodeAttributeBox::new();
+            attributes.set_history(history.clone());
+            attributes.set_parameter(Some(Isv2Parameter::new()));
+            let mediator = Isv2Mediator::new();
+            mediator.set_property("preview_window", PreviewWindow::new());
+            mediator.set_property("full_preview_window", Some(PreviewWindow::new()));
+            attributes.set_mediator(mediator.upcast_ref::<Object>().downgrade());
+            let window = Window::builder().child(&attributes).build();
+            let first = Rc::new(ScenarioNode::default());
+            first.set_value(Item::Scene(Default::default()));
+            first.set_scene_bg_rgba(vec![16, 32, 48, 255]);
+            let second = Rc::new(ScenarioNode::default());
+            second.set_value(Item::Scene(Default::default()));
+            second.set_scene_bg_rgba(vec![80, 96, 112, 255]);
+            let store = gio::ListStore::new::<ScenarioNodeObject>();
+            store.append(&ScenarioNodeObject::new_from(first.clone()));
+            store.append(&ScenarioNodeObject::new_from(second.clone()));
+            let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+            let selection = SingleSelection::new(Some(tree));
+
+            attributes.update_item_type(selection.clone());
+            let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+            let color = row_control::<Entry>(&panel, "bg color");
+            color.set_text("#10203040"); // Scene stores RGB only.
+            assert!(history.undo().is_none());
+            color.set_text("#20304050");
+            assert_eq!(first.get_scene_bg_rgba(), Some(vec![32, 48, 64, 255]));
+            first.set_scene_crop_en(true);
+
+            assert!(Rc::ptr_eq(&history.undo().unwrap(), &first));
+            assert_eq!(color.text(), "#102030ff");
+            assert_eq!(first.get_scene_bg_rgba(), Some(vec![16, 32, 48, 255]));
+            assert!(history.undo().is_none());
+            assert!(history.redo().is_some());
+            assert_eq!(color.text(), "#203040ff");
+            assert_eq!(first.get_scene_crop_en(), Some(true));
+
+            selection.set_selected(1);
+            attributes.update_item_type(selection.clone());
+            let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+            let other_color = row_control::<Entry>(&panel, "bg color");
+            assert!(history.undo().is_some());
+            assert_eq!(first.get_scene_bg_rgba(), Some(vec![16, 32, 48, 255]));
+            assert_eq!(other_color.text(), "#506070ff");
+            assert_eq!(selection.selected(), 1);
+            window.close();
+        });
     }
 
     #[test]

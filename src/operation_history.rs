@@ -158,6 +158,8 @@ enum HistoryEntry {
     Node(NodeEdit),
 }
 
+type HistoryApplied = dyn Fn(&ScenarioNode, bool);
+
 #[derive(Default)]
 pub struct OperationHistory {
     history: RefCell<Vec<Rc<HistoryEntry>>>,
@@ -166,6 +168,7 @@ pub struct OperationHistory {
     text_view: gtk::glib::WeakRef<ScenarioTextView>,
     attribute_box: gtk::glib::WeakRef<ScenarioNodeAttributeBox>,
     tree_changed: RefCell<Option<Box<dyn Fn()>>>,
+    applied: RefCell<Option<Box<HistoryApplied>>>,
 }
 
 // undo_remove /////////////////////////////////////////////
@@ -479,12 +482,23 @@ impl OperationHistory{
         }
     }
 
+    pub(crate) fn set_applied(&self, callback: impl Fn(&ScenarioNode, bool) + 'static) {
+        *self.applied.borrow_mut() = Some(Box::new(callback));
+    }
+
+    fn report_applied(&self, node: Rc<ScenarioNode>, redo: bool) -> Rc<ScenarioNode> {
+        if let Some(callback) = self.applied.borrow().as_ref() {
+            callback(&node, redo);
+        }
+        node
+    }
+
     // undo ////////////////////////////////////////////////
     pub fn undo(&self) -> Option<Rc<ScenarioNode>>{
         let index = self.index.get().checked_sub(1)?;
         let entry = self.history.borrow()[index].clone();
         let h = match entry.as_ref() {
-            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index, false).then(|| edit.node.clone()),
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index, false).then(|| self.report_applied(edit.node.clone(), false)),
             HistoryEntry::Tree(item) => item,
         };
         match h.ope.get() {
@@ -504,14 +518,15 @@ impl OperationHistory{
         self.redraw_all();
         self.notify_tree_changed();
 
-        h.new_sno.as_ref().or(h.src.sno.as_ref()).map(|sno| sno.get_node())
+        h.new_sno.as_ref().or(h.src.sno.as_ref())
+            .map(|sno| self.report_applied(sno.get_node(), false))
     }
     // redo ////////////////////////////////////////////////
     pub fn redo(&self) -> Option<Rc<ScenarioNode>>{
         let index = self.index.get();
         let entry = self.history.borrow().get(index).cloned()?;
         let h = match entry.as_ref() {
-            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index + 1, true).then(|| edit.node.clone()),
+            HistoryEntry::Node(edit) => return self.apply_node_edit(edit, index + 1, true).then(|| self.report_applied(edit.node.clone(), true)),
             HistoryEntry::Tree(item) => item,
         };
         match h.ope.get() {
@@ -531,6 +546,7 @@ impl OperationHistory{
         self.redraw_all();
         self.notify_tree_changed();
 
-        h.new_sno.as_ref().or(h.src.sno.as_ref()).map(|sno| sno.get_node())
+        h.new_sno.as_ref().or(h.src.sno.as_ref())
+            .map(|sno| self.report_applied(sno.get_node(), true))
     }
 }

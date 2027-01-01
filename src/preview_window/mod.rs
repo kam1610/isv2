@@ -950,6 +950,8 @@ mod tests {
             let preview = PreviewWindow::new();
             let history = Rc::new(OperationHistory::default());
             preview.set_history(&history);
+            let status = StatusBar::build();
+            status.watch_history(&history);
             let mat = Rc::new(ScenarioNode::default());
             mat.set_value(Item::Mat(Default::default()));
             mat.set_mat_pos_dim(1, 2, 30, 40);
@@ -966,8 +968,10 @@ mod tests {
             assert!(Rc::ptr_eq(&history.undo().unwrap(), &mat));
             assert_eq!(mat.get_mat_pos_dim(), Some((1, 2, 30, 40)));
             assert!(history.undo().is_none());
+            assert_eq!(status.entry.text(), "Undo  Mat:text (1,2 30×40)");
             assert!(Rc::ptr_eq(&history.redo().unwrap(), &mat));
             assert_eq!(mat.get_mat_pos_dim(), Some((7, 8, 35, 45)));
+            assert_eq!(status.entry.text(), "Redo  Mat:text (7,8 35×45)");
 
             begin();
             preview.finish_transform(false);

@@ -48,8 +48,8 @@ use gtk::{Label, Entry, Box, Widget, Orientation, Align};
 use crate::drawing_util::util;
 use crate::isv2_mediator::Isv2Mediator;
 use crate::isv2_parameter::Isv2Parameter;
-use crate::operation_history::{MatPosDim, OperationHistory};
-use crate::scenario_node::LabelType;
+use crate::operation_history::{AppearanceField, MatPosDim, OperationHistory};
+use crate::scenario_node::{LabelType, ScenarioNode};
 use crate::scenario_node;
 use crate::scenario_node_object::ScenarioNodeObject;
 use crate::sno_list::selection_to_sno;
@@ -75,6 +75,10 @@ fn format_rgba_str(rgba: RGBA) -> String{
     let colors = "#".to_owned() + &colors.concat();
     colors
 }
+fn format_color(rgba: &[u32]) -> String {
+    format!("#{}", rgba.iter().map(|v| format!("{v:02x}")).collect::<String>())
+}
+
 // Isv2ColorBox ////////////////////////////////////////////
 struct Isv2ColorBox{
     pub color_box   : Box,
@@ -85,15 +89,12 @@ impl Isv2ColorBox {
     // build ///////////////////////////////////////////////
     pub fn build<F> (root           : Root,
                      capt_label     : &str,
-                     mediator       : WeakRef<Object>,
-                     store          : gio::ListStore,
                      sno            : ScenarioNodeObject,
                      ini_col        : &Vec<u32>,
                      sno_update_func: F)  -> Self
     where F: Fn(ScenarioNodeObject, Vec<u32>) + 'static {
         // color ///////////////////////////////////////////////
-        let ini_col: Vec<_> = ini_col.iter().map(|a|{ format!("{:0>2x?}", a) }).collect();
-        let ini_col = "#".to_owned() + &ini_col.concat();
+        let ini_col = format_color(ini_col);
         let color_box    = Box::builder().orientation(Orientation::Horizontal).build();
         let color_label  = Label::new(Some(capt_label));
         let color_entry  = Entry::builder()
@@ -140,19 +141,14 @@ impl Isv2ColorBox {
             })
         );
         // color entry callback ////////////////////////////////
-        color_entry.connect_changed( clone!( @strong sno,
-                                             @weak   store,
-                                             @weak   color_preview,
-                                             @strong mediator => move |ce|{
-                                                 if let Ok(rgba) = RGBA::parse( ce.text() ) {
-                                                     color_preview.queue_draw();
-                                                     let colors:Vec<f32> = vec![ rgba.red(), rgba.green(), rgba.blue(), rgba.alpha() ];
-                                                     let colors:Vec<_> = colors.iter().map(|a|{ (a * 255.0) as u32 }).collect();
-                                                     sno_update_func(sno.clone(), colors); // call closure!
-                                                     store.items_changed(sno.get_seq() as u32, 1, 1);
-                                                     mediator.upgrade().unwrap().emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-                                                 }
-                                             } ) );
+        color_entry.connect_changed(clone!(@strong sno, @weak color_preview => move |entry| {
+            if let Ok(rgba) = RGBA::parse(entry.text()) {
+                color_preview.queue_draw();
+                let colors = [rgba.red(), rgba.green(), rgba.blue(), rgba.alpha()]
+                    .into_iter().map(|value| (value * 255.0) as u32).collect();
+                sno_update_func(sno.clone(), colors);
+            }
+        }));
 
         color_box.append(&color_label);
         color_box.append(&color_entry);
@@ -195,17 +191,14 @@ fn dropdown_key_controller(dropdown: DropDown) -> EventControllerKey{
     kctrl
 }
 // weight_select_box ///////////////////////////////////////
-fn font_weight_select_box<F>(sno            : ScenarioNodeObject,
-                             caption        : String,
-                             store          : gio::ListStore,
-                             mediator       : WeakRef<Object>,
-                             mediator_msg   : String,
-                             sno_update_func: F) -> Box
-    where F: Fn(ScenarioNodeObject, String) + 'static {
+fn font_weight_select_box(
+    sno: ScenarioNodeObject,
+    update: impl Fn(String) + 'static,
+) -> (Box, DropDown) {
     let weight_box        = Box::builder().orientation(Orientation::Horizontal).build();
     let weight_dd_factory = SignalListItemFactory::new();
     let weight_type_store = gio::ListStore::with_type( StringObject::static_type() );
-    let weight_label      = Label::new(Some(&caption));
+    let weight_label      = Label::new(Some("font weight"));
 
     let mut i = 0;
     for w_s_tpl in util::StrumWeight::variants(){
@@ -228,24 +221,12 @@ fn font_weight_select_box<F>(sno            : ScenarioNodeObject,
     });
     weight_dd.set_factory(Some(&weight_dd_factory));
 
-    // select default label type by sno
-    for i in 0..weight_type_store.n_items() {
-        let s = weight_type_store.item(i).and_downcast::<StringObject>().expect("string object");
-        if s.string().as_str() == sno.get_node().get_mat_font_weight().unwrap() { // todo: parameterise get_weight_type()
-            weight_dd.set_selected(i);
+    select_font_weight(&weight_dd, &sno.get_node().get_mat_font_weight().unwrap());
+    weight_dd.connect_selected_notify(move |dd| {
+        if let Some(value) = dd.selected_item().and_downcast::<StringObject>() {
+            update(value.string().to_string());
         }
-    }
-    // selected_notify
-    weight_dd.connect_selected_notify( clone!(@weak   sno,
-                                              @weak   store,
-                                              @strong mediator,
-                                              @strong mediator_msg => move |dd|{
-                                                  let item = dd.selected_item().unwrap();
-                                                  let s = item.downcast_ref::<StringObject>().expect("string_object");
-                                                  sno_update_func(sno.clone(), s.string().as_str().to_string()); // call closure
-                                                  store.items_changed(sno.get_seq() as u32, 1, 1);
-                                                  mediator.upgrade().unwrap().emit_by_name::<()>(&mediator_msg, &[&sno]);
-                                              }));
+    });
     // key controller
     let kctrl = dropdown_key_controller(weight_dd.clone());
     weight_dd.add_controller(kctrl);
@@ -260,7 +241,7 @@ fn font_weight_select_box<F>(sno            : ScenarioNodeObject,
                            true);
        }
 
-    weight_box
+    (weight_box, weight_dd)
 }
 // label_type_select_box ///////////////////////////////////
 fn label_type_select_box(sno              : ScenarioNodeObject,
@@ -399,87 +380,79 @@ impl Isv2PosDimBox{
     }
     pub fn get_box(&self) -> Box { self.posdim_box.clone() }
 }
-struct Isv2PosBox{
-    pub pos_box   : Box,
-    pub pos_label : Label,
-    pub pos_entry : Entry
+fn select_font_weight(dropdown: &DropDown, weight: &str) {
+    let model = dropdown.model().unwrap();
+    let index = (0..model.n_items()).find(|&index| {
+        model.item(index).and_downcast::<StringObject>()
+            .is_some_and(|item| item.string() == weight)
+    });
+    dropdown.set_selected(index.unwrap_or(gtk::INVALID_LIST_POSITION));
 }
-impl Isv2PosBox{
-    pub fn build(sno      : ScenarioNodeObject,
-                 store    : gio::ListStore,
-                 mediator : WeakRef<Object>) -> Self{
-        let pos_box = Box::builder().orientation(Orientation::Horizontal).build();
-        let pos_label = Label::new(Some("text pos from top left(x,y)"));
-        let (x, y) = sno.get_node().get_mat_text_pos().unwrap();
-        let pos_str = format!("{},{}", x, y);
-        let pos_entry = Entry::builder().buffer(&EntryBuffer::new(Some(pos_str))).build();
-        pos_entry.connect_changed( clone!( @strong  sno,
-                                            @strong store,
-                                            @strong mediator => move |pe| {
-                                                let t = pe.text();
-                                                let v:Vec<&str> = t.split(",").collect();
-                                                if v.len() != 2 { return; }
-                                                if let ( Ok(x), Ok(y)) =
-                                                    (i32::from_str_radix(v[0], 10),
-                                                     i32::from_str_radix(v[1], 10)) {
-                                                        sno.get_node().set_mat_text_pos(x, y);
-                                                        store.items_changed(sno.get_seq() as u32, 1, 1);
-                                                        mediator.upgrade().unwrap().emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-                                                    }
-                                            }));
-        pos_box.append(&pos_label);
-        pos_box.append(&pos_entry);
 
-        if sno.get_node().get_label_type() == Some(LabelType::Ref) ||
-           sno.get_node().get_label_type() == Some(LabelType::RefNoRect) {
-            set_css_grayout(vec![pos_label.clone().upcast::<Widget>(),
-                                 pos_entry.clone().upcast::<Widget>() ],
-                            true);
-        }
-        Self{ pos_box, pos_label, pos_entry }
-    }
+fn format_font((family, size): (String, i32)) -> FontDescription {
+    let mut description = FontDescription::new();
+    description.set_family(&family);
+    description.set_size(size * pango::SCALE);
+    description
 }
-// float_entry_box /////////////////////////////////////////
-struct Isv2FloatEntryBox {
-    pub hbox  : Box,
-    pub label : Label,
-    pub entry : Entry,
-}
-impl Isv2FloatEntryBox{
-    pub fn build <F1, F2, T>(sno          : ScenarioNodeObject,
-                             mediator     : WeakRef<Object>,
-                             store        : gio::ListStore,
-                             caption      : &str,
-                             get_func     : F1,
-                             set_func     : F2,
-                             mediator_msg : String) -> Self
-    where F1: Fn(ScenarioNodeObject) -> T + 'static,
-          F2: Fn(ScenarioNodeObject, T) + 'static,
-    T : std::fmt::Display + std::str::FromStr
-    {
-        let hbox  = Box::builder().orientation(Orientation::Horizontal).build();
-        let label = Label::new(Some(caption));
-        let entry = Entry::builder().build();
-        entry.set_text( &(format!("{:.3}", get_func(sno.clone()))) );
-        hbox.append(&label);
-        hbox.append(&entry);
-        entry.connect_changed(clone!(@strong sno, @strong mediator, @weak store, @strong mediator_msg => move|entry|{
-            if let Ok(val) = entry.text().parse::<T>() {
-                set_func(sno.clone(), val);
-                store.items_changed(sno.get_seq() as u32, 1, 1);
-                mediator.upgrade().unwrap().emit_by_name::<()>(&mediator_msg, &[&sno]);
-            }
-        }));
 
-        // initial gray out state
-        if sno.get_node().get_label_type() == Some(LabelType::Ref) ||
-           sno.get_node().get_label_type() == Some(LabelType::RefNoRect){
-            set_css_grayout(vec![label.upcast_ref::<Widget>().clone(),
-                                 entry.upcast_ref::<Widget>().clone()], true);
-        }
-        Self{hbox, label, entry}
-    }
+fn get_font(node: &ScenarioNode) -> Option<(String, i32)> {
+    Some((node.get_mat_font_family()?, node.get_mat_font_size()?))
 }
+
+fn set_font(node: &ScenarioNode, (family, size): (String, i32)) {
+    node.set_mat_font_family(&family);
+    node.set_mat_font_size(size);
+}
+
+fn appearance_entry<T: Clone + PartialEq + 'static>(
+    b: &ScenarioNodeAttributeBox,
+    sno: &ScenarioNodeObject,
+    label: &str,
+    field: AppearanceField,
+    get: fn(&ScenarioNode) -> Option<T>,
+    set: fn(&ScenarioNode, T),
+    parse: impl Fn(&str) -> Option<T> + 'static,
+    format: impl Fn(T) -> String + 'static,
+) -> (Box, Label, Entry) {
+    let row = Box::builder().orientation(Orientation::Horizontal).build();
+    let label = Label::new(Some(label));
+    let entry = Entry::builder().text(format(get(&sno.get_node()).unwrap())).build();
+    let update = b.appearance_editor(sno, field, get, set);
+    entry.connect_changed(move |entry| {
+        if let Some(value) = parse(entry.text().as_str()) {
+            update(value);
+        }
+    });
+    b.watch_appearance(field, get, &entry, move |entry, value| {
+        entry.set_text(&format(value));
+    });
+    if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
+        set_css_grayout(vec![label.clone().upcast::<Widget>(), entry.clone().upcast()], true);
+    }
+    row.append(&label);
+    row.append(&entry);
+    (row, label, entry)
+}
+
+fn appearance_color(
+    b: &ScenarioNodeAttributeBox,
+    root: &Root,
+    sno: &ScenarioNodeObject,
+    label: &str,
+    field: AppearanceField,
+    get: fn(&ScenarioNode) -> Option<Vec<u32>>,
+    set: fn(&ScenarioNode, Vec<u32>),
+) -> Isv2ColorBox {
+    let update = b.appearance_editor(sno, field, get, set);
+    let color = Isv2ColorBox::build(root.clone(), label, sno.clone(),
+        &get(&sno.get_node()).unwrap(), move |_, value| update(value));
+    b.watch_appearance(field, get, &color.color_entry, |entry, value| {
+        entry.set_text(&format_color(&value));
+    });
+    color
+}
+
 // build_mat_attribute_box ////////////////////////////////
 fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                            root      : Root,
@@ -504,118 +477,77 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                                              parameter.clone(),
                                              "mat-attribute-changed".to_string());
 
-    // color_box ///////////////////////////////////////////
-    let color_box = Rc::new(Isv2ColorBox::build( root.clone(),
-                                                 "mat color",
-                                                 mediator.clone(),
-                                                 store.clone(),
-                                                 sno.clone(),
-                                                 &sno.get_node().get_mat_rgba().unwrap(),
-                                                 |s, c| { s.get_node().set_mat_rgba(c) } ));
-    // posdim //////////////////////////////////////////////
+    use AppearanceField::*;
+    let color_box = appearance_color(b, &root, &sno, "mat color", Color,
+        ScenarioNode::get_mat_rgba, ScenarioNode::set_mat_rgba);
     let posdim_box = Isv2PosDimBox::build(b, sno.clone());
-    // text pos ///////////////////////////////////////////
-    let text_pos_box = Isv2PosBox::build(sno.clone(), store.clone(), mediator.clone());
+    let (text_pos_box, text_pos_label, text_pos_entry) = appearance_entry(
+        b, &sno, "text pos from top left(x,y)", TextPosition,
+        ScenarioNode::get_mat_text_pos, |node, (x, y)| node.set_mat_text_pos(x, y),
+        |text| {
+            let (x, y) = text.split_once(',')?;
+            Some((x.parse().ok()?, y.parse().ok()?))
+        },
+        |(x, y)| format!("{x},{y}"),
+    );
+    let (round_box, round_label, round_entry) = appearance_entry(
+        b, &sno, "round", Round, ScenarioNode::get_mat_r, ScenarioNode::set_mat_r,
+        |text| text.parse().ok(), |value| value.to_string(),
+    );
 
-    // round ///////////////////////////////////////////////
-    let round_box   = Box::builder().orientation(Orientation::Horizontal).build();
-    let round_label = Label::new(Some("round"));
-    let round_entry = Entry::builder().build();
-    round_entry.set_text(&format!("{}", sno.get_node().get_mat_r().unwrap()));
-    round_entry.connect_changed(clone!(
-        @strong mediator,
-        @strong sno,
-        @strong store => move |re|{
-            if let Ok(r) = re.text().parse::<i32>(){
-                sno.get_node().set_mat_r(r);
-                store.items_changed(sno.get_seq() as u32, 1, 1);
-                mediator.upgrade().unwrap()
-                    .emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-            }
-        }));
-    round_box.append(&round_label);
-    round_box.append(&round_entry);
-    if sno.get_node().get_label_type() == Some(LabelType::Ref) ||
-       sno.get_node().get_label_type() == Some(LabelType::RefNoRect){
-        set_css_grayout(vec![round_label.upcast_ref::<Widget>().clone(),
-                             round_entry.upcast_ref::<Widget>().clone()], true);
-    }
-
-    // font family, size ///////////////////////////////////
-    let font_dialog = FontDialog::builder().modal(true).build();
-    let mut font_desc = FontDescription::new();
-    font_desc.set_family( &sno.get_node().get_mat_font_family().unwrap() );
-    font_desc.set_size( sno.get_node().get_mat_font_size().unwrap() * pango::SCALE);
     let font_dialog_button = FontDialogButton::builder()
-        .font_desc(&font_desc).dialog(&font_dialog).build();
-    if sno.get_node().get_label_type() == Some(LabelType::Ref) ||
-       sno.get_node().get_label_type() == Some(LabelType::RefNoRect){
-        font_dialog_button.first_child().unwrap().add_css_class("label_ref_gray_out"); }
-    font_dialog_button.connect_font_desc_notify(clone! (@strong mediator, @strong sno => move |b|{
-        let desc = b.font_desc().unwrap();
-        sno.get_node().set_mat_font_family( &desc.family().unwrap() );
-        sno.get_node().set_mat_font_size( desc.size() / pango::SCALE );
-        mediator.upgrade().unwrap()
-            .emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-    }));
+        .font_desc(&format_font(get_font(&sno.get_node()).unwrap()))
+        .dialog(&FontDialog::builder().modal(true).build())
+        .build();
+    if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
+        font_dialog_button.first_child().unwrap().add_css_class("label_ref_gray_out");
+    }
+    let update_font = b.appearance_editor(&sno, Font, get_font, set_font);
+    font_dialog_button.connect_font_desc_notify(move |button| {
+        if let Some(desc) = button.font_desc() {
+            if let Some(family) = desc.family() {
+                update_font((family.to_string(), desc.size() / pango::SCALE));
+            }
+        }
+    });
+    b.watch_appearance(Font, get_font, &font_dialog_button, |button, font| {
+        button.set_font_desc(&format_font(font));
+    });
 
-    // font color //////////////////////////////////////////
-    let font_color_box = Rc::new(Isv2ColorBox::build( root.clone(),
-                                                      "font color",
-                                                      mediator.clone(),
-                                                      store.clone(),
-                                                      sno.clone(),
-                                                      &sno.get_node().get_mat_font_rgba().unwrap(),
-                                                      |s, c| { s.get_node().set_mat_font_rgba(c) } ));
+    let font_color_box = appearance_color(b, &root, &sno, "font color", FontColor,
+        ScenarioNode::get_mat_font_rgba, ScenarioNode::set_mat_font_rgba);
+    let update_weight = b.appearance_editor(&sno, FontWeight,
+        ScenarioNode::get_mat_font_weight, ScenarioNode::set_mat_font_weight);
+    let (font_weight_box, weight_dropdown) = font_weight_select_box(sno.clone(), update_weight);
+    b.watch_appearance(FontWeight, ScenarioNode::get_mat_font_weight, &weight_dropdown,
+        |dropdown, weight| select_font_weight(dropdown, &weight));
+    let font_color_box_2 = appearance_color(b, &root, &sno, "font stroke", StrokeColor,
+        ScenarioNode::get_mat_font_rgba_2, ScenarioNode::set_mat_font_rgba_2);
+    let (outl_box, outl_label, outl_entry) = appearance_entry(
+        b, &sno, "font outline", StrokeWidth,
+        ScenarioNode::get_mat_font_outl_2, ScenarioNode::set_mat_font_outl_2,
+        |text| text.parse::<f64>().ok().filter(|value| value.is_finite()),
+        |value| value.to_string(),
+    );
+    let (lspacing_box, lspacing_label, lspacing_entry) = appearance_entry(
+        b, &sno, "line spacing", LineSpacing,
+        ScenarioNode::get_mat_line_spacing, ScenarioNode::set_mat_line_spacing,
+        |text| text.parse::<f32>().ok().filter(|value| value.is_finite()),
+        |value| value.to_string(),
+    );
 
-    // weight list 1 ///////////////////////////////////////
-    let font_weight_box = font_weight_select_box(sno.clone(),
-                                                 "font weight".to_string(),
-                                                 store.clone(),
-                                                 mediator.clone(),
-                                                 "mat-attribute-changed".to_string(),
-                                                 |s, w| { s.get_node().set_mat_font_weight(w); });
-
-    // font color 2 ////////////////////////////////////////
-    let font_color_box_2 = Rc::new(Isv2ColorBox::build( root.clone(),
-                                                        "font stroke",
-                                                        mediator.clone(),
-                                                        store.clone(),
-                                                        sno.clone(),
-                                                        &sno.get_node().get_mat_font_rgba_2().unwrap(),
-                                                        |s, c| { s.get_node().set_mat_font_rgba_2(c) } ));
-    // font_outl ///////////////////////////////////////////
-    let outl_box = Isv2FloatEntryBox::build(sno.clone(),
-                                            mediator.clone(),
-                                            store.clone(),
-                                            "font ountline",
-                                            |sno|{ sno.get_node().get_mat_font_outl_2().unwrap() }, // f32
-                                            |sno, val|{ sno.get_node().set_mat_font_outl_2(val); },
-                                            "mat-attribute-changed".to_string());
-    // line_spacing ////////////////////////////////////////
-    let lspacing_box = Isv2FloatEntryBox::build(sno.clone(),
-                                                mediator.clone(),
-                                                store.clone(),
-                                                "line spacing",
-                                                |sno|{ sno.get_node().get_mat_line_spacing().unwrap() }, // f32
-                                                |sno, val|{ sno.get_node().set_mat_line_spacing(val); },
-                                                "mat-attribute-changed".to_string());
-    // vertical writing ////////////////////////////////////
-    let vertical_box   = Box::builder().orientation(Orientation::Horizontal).build();
+    let vertical_box = Box::builder().orientation(Orientation::Horizontal).build();
     let vertical_label = Label::new(Some("vertical writing"));
     let vertical_check = CheckButton::builder().active(sno.get_node().get_mat_vertical().unwrap()).build();
     vertical_box.append(&vertical_label);
     vertical_box.append(&vertical_check);
-    vertical_check.connect_toggled(
-        clone!(@strong mediator,
-               @strong sno => move|vc|{
-                   sno.get_node().set_mat_vertical(vc.is_active());
-                   mediator.upgrade().unwrap()
-                       .emit_by_name::<()>("scene-attribute-changed", &[&sno]);
-               }));
-    if sno.get_node().get_label_type() == Some(LabelType::Ref) ||
-       sno.get_node().get_label_type() == Some(LabelType::RefNoRect) {
-        set_css_grayout(vec![vertical_label.upcast_ref::<Widget>().clone()], true);
+    let update_vertical = b.appearance_editor(&sno, Vertical,
+        ScenarioNode::get_mat_vertical, ScenarioNode::set_mat_vertical);
+    vertical_check.connect_toggled(move |check| update_vertical(check.is_active()));
+    b.watch_appearance(Vertical, ScenarioNode::get_mat_vertical, &vertical_check,
+        |check, value| check.set_active(value));
+    if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
+        set_css_grayout(vec![vertical_label.clone().upcast::<Widget>()], true);
     }
     // label ///////////////////////////////////////////////
     let gray_list = vec![bgimg_box.file_dialog_label.upcast_ref::<Widget>().clone(),
@@ -630,13 +562,13 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                          font_color_box.color_entry.upcast_ref::<Widget>().clone(),
                          font_color_box_2.color_label.upcast_ref::<Widget>().clone(),
                          font_color_box_2.color_entry.upcast_ref::<Widget>().clone(),
-                         outl_box.label.upcast_ref::<Widget>().clone(),
-                         outl_box.entry.upcast_ref::<Widget>().clone(),
-                         lspacing_box.label.upcast_ref::<Widget>().clone(),
-                         lspacing_box.entry.upcast_ref::<Widget>().clone(),
+                         outl_label.upcast_ref::<Widget>().clone(),
+                         outl_entry.upcast_ref::<Widget>().clone(),
+                         lspacing_label.upcast_ref::<Widget>().clone(),
+                         lspacing_entry.upcast_ref::<Widget>().clone(),
                          vertical_label.upcast_ref::<Widget>().clone(),
-                         text_pos_box.pos_label.upcast_ref::<Widget>().clone(),
-                         text_pos_box.pos_entry.upcast_ref::<Widget>().clone()];
+                         text_pos_label.upcast_ref::<Widget>().clone(),
+                         text_pos_entry.upcast_ref::<Widget>().clone()];
     let gray_list_posdim = vec![posdim_box.posdim_label.upcast_ref::<Widget>().clone(),
                                 posdim_box.posdim_entry.upcast_ref::<Widget>().clone()];
 
@@ -654,13 +586,13 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
     temp_box.append(&label_box);
     temp_box.append(&posdim_box.get_box());
     temp_box.append(&round_box);
-    temp_box.append(&text_pos_box.pos_box);
+    temp_box.append(&text_pos_box);
     temp_box.append(&font_dialog_button);
     temp_box.append(&font_color_box.get_box());
     temp_box.append(&font_weight_box);
     temp_box.append(&font_color_box_2.get_box());
-    temp_box.append(&outl_box.hbox);
-    temp_box.append(&lspacing_box.hbox);
+    temp_box.append(&outl_box);
+    temp_box.append(&lspacing_box);
     temp_box.append(&vertical_box);
 
     focus_tag
@@ -1107,13 +1039,13 @@ fn build_scene_attribute_box(sno      : ScenarioNodeObject,
     // "mat-attribute-changed" -> queue_draw -> set_draw_func,
     // then the background color is updated expectedly.
     // TODO: add an argument of message type to Isv2ColorBox::build
-    let bg_color_box = Rc::new(Isv2ColorBox::build( root.clone(),
-                                                    "bg color",
-                                                    mediator.clone(),
-                                                    store.clone(),
-                                                    sno.clone(),
-                                                    &sno.get_node().get_scene_bg_rgba().unwrap(),
-                                                    |s, c| { s.get_node().set_scene_bg_rgba(c) } ));
+    let update_bg_color = clone!(@weak store, @strong mediator => move |sno: ScenarioNodeObject, color| {
+        sno.get_node().set_scene_bg_rgba(color);
+        store.items_changed(sno.get_seq() as u32, 1, 1);
+        mediator.upgrade().unwrap().emit_by_name::<()>("mat-attribute-changed", &[&sno]);
+    });
+    let bg_color_box = Isv2ColorBox::build(root.clone(), "bg color", sno.clone(),
+        &sno.get_node().get_scene_bg_rgba().unwrap(), update_bg_color);
     // crop editor /////////////////////////////////////////
     let crop_editor = Isv2CropEditor::build( mediator.clone(),
                                              sno.clone(),
@@ -1179,6 +1111,7 @@ fn build_page_attribute_box (p       : &scenario_node::Page,
 // change_item_type /////////////////////////////////////////
 fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
     b.imp().mat_posdim_entry.set(None);
+    b.imp().appearance_sync.borrow_mut().clear();
     b.imp().sno.borrow_mut().take();
     if b.imp().contents_box.borrow().is_some() {
         b.remove( &b.imp().contents_box.borrow_mut().clone().unwrap() );
@@ -1267,14 +1200,72 @@ impl ScenarioNodeAttributeBox {
         *self.imp().history.borrow_mut() = Some(history);
     }
 
+    fn appearance_editor<T: Clone + PartialEq + 'static>(
+        &self,
+        sno: &ScenarioNodeObject,
+        field: AppearanceField,
+        get: fn(&ScenarioNode) -> Option<T>,
+        set: fn(&ScenarioNode, T),
+    ) -> impl Fn(T) + 'static {
+        let view = self.downgrade();
+        let node = sno.get_node();
+        move |after| {
+            let Some(view) = view.upgrade() else { return; };
+            if view.imp().syncing_appearance.get() || !view.shows_node(&node) {
+                return;
+            }
+            let Some(before) = get(&node) else { return; };
+            if before == after {
+                return;
+            }
+            set(&node, after.clone());
+            if let Some(history) = view.imp().history.borrow().as_ref() {
+                history.push_appearance(node.clone(), field, before, after, set);
+            }
+            view.redraw_previews();
+        }
+    }
+
+    fn watch_appearance<W: IsA<Object> + Clone, T: 'static>(
+        &self,
+        field: AppearanceField,
+        get: fn(&ScenarioNode) -> Option<T>,
+        widget: &W,
+        sync: impl Fn(&W, T) + 'static,
+    ) {
+        let widget = widget.downgrade();
+        self.imp().appearance_sync.borrow_mut().push((field, std::boxed::Box::new(move |node| {
+            if let (Some(widget), Some(value)) = (widget.upgrade(), get(node)) {
+                sync(&widget, value);
+            }
+        })));
+    }
+
+    fn shows_node(&self, node: &Rc<ScenarioNode>) -> bool {
+        self.imp().sno.borrow().as_ref()
+            .is_some_and(|selected| Rc::ptr_eq(&selected.get_node(), node))
+    }
+
+    pub(crate) fn refresh_appearance(&self, node: &Rc<ScenarioNode>, field: AppearanceField) {
+        if self.shows_node(node) {
+            let was_syncing = self.imp().syncing_appearance.replace(true);
+            for (watched, sync) in self.imp().appearance_sync.borrow().iter() {
+                if *watched == field {
+                    sync(node);
+                }
+            }
+            self.imp().syncing_appearance.set(was_syncing);
+        }
+        self.redraw_previews();
+    }
+
     pub(crate) fn refresh_pos_dim(&self, node: &Rc<scenario_node::ScenarioNode>) {
         self.sync_pos_dim(node);
         self.redraw_previews();
     }
 
     fn sync_pos_dim(&self, node: &Rc<scenario_node::ScenarioNode>) {
-        let selected = self.imp().sno.borrow().as_ref().map(ScenarioNodeObject::get_node);
-        if !selected.is_some_and(|selected| Rc::ptr_eq(&selected, node)) {
+        if !self.shows_node(node) {
             return;
         }
         let Some(entry) = self.imp().mat_posdim_entry.upgrade() else { return; };
@@ -1317,6 +1308,95 @@ mod tests {
     use super::*;
     use crate::preview_window::PreviewWindow;
     use crate::scenario_node::{Item, Mat, ScenarioNode};
+
+    fn row_control<W: IsA<Widget>>(panel: &Box, label: &str) -> W {
+        std::iter::successors(panel.first_child(), |child| child.next_sibling())
+            .find_map(|row| {
+                let caption = row.first_child().and_downcast::<Label>()?;
+                if caption.label() != label {
+                    return None;
+                }
+                caption.next_sibling().and_downcast::<W>()
+            })
+            .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn mat_and_pmat_appearance_controls_share_history() {
+        gtk::test_synced(|| {
+            for item in [Item::Mat(Mat::default()), Item::Pmat(Mat::default())] {
+                let history = Rc::new(OperationHistory::default());
+                let attributes = ScenarioNodeAttributeBox::new();
+                attributes.set_history(history.clone());
+                attributes.set_parameter(Some(Isv2Parameter::new()));
+                let window = Window::builder().child(&attributes).build();
+                let node = Rc::new(ScenarioNode::default());
+                node.set_value(item);
+                let sno = ScenarioNodeObject::new_from(node.clone());
+                let store = gio::ListStore::new::<ScenarioNodeObject>();
+                store.append(&sno);
+                let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+                let selection = SingleSelection::new(Some(tree));
+                attributes.update_item_type(selection.clone());
+                let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+                let font = std::iter::successors(panel.first_child(), |child| child.next_sibling())
+                    .find_map(|child| child.downcast::<FontDialogButton>().ok()).unwrap();
+                let weight = row_control::<DropDown>(&panel, "font weight");
+                let vertical = row_control::<CheckButton>(&panel, "vertical writing");
+                let entries: Vec<_> = [
+                    ("mat color", "#10203040"),
+                    ("round", "17"),
+                    ("text pos from top left(x,y)", "4,9"),
+                    ("font color", "#20304050"),
+                    ("font stroke", "#30405060"),
+                    ("font outline", "3.125"),
+                    ("line spacing", "1.25"),
+                ].into_iter().map(|(label, input)| (row_control::<Entry>(&panel, label), input)).collect();
+                let original_entries: Vec<_> = entries.iter().map(|(entry, _)| entry.text()).collect();
+                let original_font = get_font(&node).unwrap();
+                let original_weight = weight.selected();
+                let other_weight = if original_weight == 0 { 1 } else { 0 };
+
+                for (entry, input) in &entries {
+                    entry.set_text(input);
+                }
+                font.set_font_desc(&format_font(("Sans".to_owned(), 31)));
+                weight.set_selected(other_weight);
+                vertical.set_active(true);
+                assert_eq!(get_font(&node), Some(("Sans".to_owned(), 31)));
+                assert_eq!(node.get_mat_text_pos(), Some((4, 9)));
+                assert_eq!(node.get_mat_rgba(), Some(vec![16, 32, 48, 64]));
+
+                node.set_mat_text("unrelated text");
+                node.set_mat_pos_dim(2, 3, 45, 67);
+                for _ in 0..10 {
+                    assert!(Rc::ptr_eq(&history.undo().unwrap(), &node));
+                }
+                assert!(history.undo().is_none());
+                for ((entry, _), original) in entries.iter().zip(original_entries) {
+                    assert_eq!(entry.text(), original);
+                }
+                assert_eq!(font.font_desc().unwrap(), format_font(original_font));
+                assert_eq!(weight.selected(), original_weight);
+                assert!(!vertical.is_active());
+
+                for _ in 0..10 {
+                    assert!(history.redo().is_some());
+                }
+                assert!(history.redo().is_none());
+                for (entry, input) in &entries {
+                    assert_eq!(entry.text(), *input);
+                }
+                assert_eq!(weight.selected(), other_weight);
+                assert!(vertical.is_active());
+                assert_eq!(node.get_mat_text().as_deref(), Some("unrelated text"));
+                assert_eq!(node.get_mat_pos_dim(), Some((2, 3, 45, 67)));
+                assert_eq!(selection.selected(), 0);
+                window.close();
+            }
+        });
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]

@@ -143,9 +143,26 @@ impl<T> ValueChange<T> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AppearanceField {
+    Color,
+    Round,
+    TextPosition,
+    Font,
+    FontColor,
+    FontWeight,
+    StrokeColor,
+    StrokeWidth,
+    LineSpacing,
+    Vertical,
+}
+
+type ApplyAppearance = dyn Fn(&ScenarioNode, bool);
+
 enum NodeChange {
     Text(ValueChange<String>),
     PosDim(ValueChange<MatPosDim>),
+    Appearance(AppearanceField, Box<ApplyAppearance>),
 }
 
 struct NodeEdit {
@@ -425,6 +442,20 @@ impl OperationHistory{
         self.push_node_edit(node, NodeChange::PosDim(ValueChange { before, after }));
     }
 
+    pub(crate) fn push_appearance<T: Clone + 'static>(
+        &self,
+        node: Rc<ScenarioNode>,
+        field: AppearanceField,
+        before: T,
+        after: T,
+        set: fn(&ScenarioNode, T),
+    ) {
+        let change = ValueChange { before, after };
+        self.push_node_edit(node, NodeChange::Appearance(field, Box::new(move |node, redo| {
+            set(node, change.value(redo).clone());
+        })));
+    }
+
     fn push_node_edit(&self, node: Rc<ScenarioNode>, change: NodeChange) {
         self.push_entry(HistoryEntry::Node(NodeEdit { node, change }));
     }
@@ -447,6 +478,7 @@ impl OperationHistory{
         }
 
         match &edit.change {
+            NodeChange::Appearance(_, apply) => apply(&edit.node, redo),
             NodeChange::Text(change) => edit.node.set_mat_text(change.value(redo)),
             NodeChange::PosDim(change) => {
                 let &(x, y, w, h) = change.value(redo);
@@ -459,6 +491,11 @@ impl OperationHistory{
             NodeChange::Text(_) => {
                 if let Some(view) = self.text_view.upgrade() {
                     view.refresh_text(&edit.node);
+                }
+            }
+            NodeChange::Appearance(field, _) => {
+                if let Some(view) = self.attribute_box.upgrade() {
+                    view.refresh_appearance(&edit.node, *field);
                 }
             }
             NodeChange::PosDim(_) => {

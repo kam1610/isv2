@@ -347,6 +347,7 @@ pub fn build_ui(app: &Application) {
 
     // vbox(pane + statusbar)
     let sbar = StatusBar::build();
+    sbar.watch_history(&history);
     preview_window.set_status_bar(Some(sbar.clone()));
 
     let vbox = Box::builder().orientation(Orientation::Vertical).build();

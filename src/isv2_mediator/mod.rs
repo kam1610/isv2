@@ -8,6 +8,7 @@ use gtk::prelude::*;
 use gtk::subclass::prelude::ObjectSubclassIsExt;
 use glib::object::Object;
 
+use crate::operation_history::OperationHistory;
 use crate::preview_window::PreviewWindow;
 use crate::scenario_node::ScenarioNode;
 use crate::scenario_node_object::ScenarioNodeObject;
@@ -43,6 +44,33 @@ impl Isv2Mediator{
             preview.downcast_ref::<PreviewWindow>()
                 .expect("preview window")
                 .queue_draw();
+        }
+    }
+
+    pub(crate) fn watch_tree_history(&self, history: &OperationHistory, selection: &SingleSelection) {
+        let refresh_pending = Rc::new(std::cell::Cell::new(false));
+        let mediator_ref = self.downgrade();
+        let selection_ref = selection.downgrade();
+        history.set_tree_changed(move || {
+            if refresh_pending.replace(true) {
+                return;
+            }
+            let pending = refresh_pending.clone();
+            let mediator = mediator_ref.clone();
+            let selection = selection_ref.clone();
+            glib::idle_add_local_once(move || {
+                pending.set(false);
+                if let (Some(mediator), Some(selection)) = (mediator.upgrade(), selection.upgrade()) {
+                    mediator.refresh_tree_previews(&selection);
+                }
+            });
+        });
+    }
+
+    pub(crate) fn refresh_tree_previews(&self, selection: &SingleSelection) {
+        self.imp().preview_window.borrow().emit_by_name::<()>("sno-selected", &[selection]);
+        if let Some(preview) = self.imp().full_preview_window.borrow().as_ref() {
+            preview.emit_by_name::<()>("sno-selected", &[selection]);
         }
     }
 

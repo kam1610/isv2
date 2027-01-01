@@ -7,7 +7,6 @@ use std::rc::Rc;
 use std::rc::Weak;
 
 use gio::Cancellable;
-use glib::GString;
 use glib::Object;
 use glib::clone;
 use glib::closure_local;
@@ -48,7 +47,7 @@ use gtk::{Label, Entry, Box, Widget, Orientation, Align};
 use crate::drawing_util::util;
 use crate::isv2_mediator::Isv2Mediator;
 use crate::isv2_parameter::Isv2Parameter;
-use crate::operation_history::{AppearanceField, MatPosDim, OperationHistory};
+use crate::operation_history::{AttributeField, MatPosDim, OperationHistory};
 use crate::scenario_node::{LabelType, ScenarioNode};
 use crate::scenario_node;
 use crate::scenario_node_object::ScenarioNodeObject;
@@ -409,7 +408,7 @@ fn appearance_entry<T: Clone + PartialEq + 'static>(
     b: &ScenarioNodeAttributeBox,
     sno: &ScenarioNodeObject,
     label: &str,
-    field: AppearanceField,
+    field: AttributeField,
     get: fn(&ScenarioNode) -> Option<T>,
     set: fn(&ScenarioNode, T),
     parse: impl Fn(&str) -> Option<T> + 'static,
@@ -418,13 +417,13 @@ fn appearance_entry<T: Clone + PartialEq + 'static>(
     let row = Box::builder().orientation(Orientation::Horizontal).build();
     let label = Label::new(Some(label));
     let entry = Entry::builder().text(format(get(&sno.get_node()).unwrap())).build();
-    let update = b.appearance_editor(sno, field, get, set);
+    let update = b.attribute_editor(sno, field, get, set);
     entry.connect_changed(move |entry| {
         if let Some(value) = parse(entry.text().as_str()) {
             update(value);
         }
     });
-    b.watch_appearance(field, get, &entry, move |entry, value| {
+    b.watch_attribute(field, get, &entry, move |entry, value| {
         entry.set_text(&format(value));
     });
     if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
@@ -440,14 +439,14 @@ fn appearance_color(
     root: &Root,
     sno: &ScenarioNodeObject,
     label: &str,
-    field: AppearanceField,
+    field: AttributeField,
     get: fn(&ScenarioNode) -> Option<Vec<u32>>,
     set: fn(&ScenarioNode, Vec<u32>),
 ) -> Isv2ColorBox {
-    let update = b.appearance_editor(sno, field, get, set);
+    let update = b.attribute_editor(sno, field, get, set);
     let color = Isv2ColorBox::build(root.clone(), label, sno.clone(),
         &get(&sno.get_node()).unwrap(), move |_, value| update(value));
-    b.watch_appearance(field, get, &color.color_entry, |entry, value| {
+    b.watch_attribute(field, get, &color.color_entry, |entry, value| {
         entry.set_text(&format_color(&value));
     });
     color
@@ -477,7 +476,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                                              parameter.clone(),
                                              "mat-attribute-changed".to_string());
 
-    use AppearanceField::*;
+    use AttributeField::*;
     let color_box = appearance_color(b, &root, &sno, "mat color", Color,
         ScenarioNode::get_mat_rgba, ScenarioNode::set_mat_rgba);
     let posdim_box = Isv2PosDimBox::build(b, sno.clone());
@@ -502,7 +501,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
     if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
         font_dialog_button.first_child().unwrap().add_css_class("label_ref_gray_out");
     }
-    let update_font = b.appearance_editor(&sno, Font, get_font, set_font);
+    let update_font = b.attribute_editor(&sno, Font, get_font, set_font);
     font_dialog_button.connect_font_desc_notify(move |button| {
         if let Some(desc) = button.font_desc() {
             if let Some(family) = desc.family() {
@@ -510,16 +509,16 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
             }
         }
     });
-    b.watch_appearance(Font, get_font, &font_dialog_button, |button, font| {
+    b.watch_attribute(Font, get_font, &font_dialog_button, |button, font| {
         button.set_font_desc(&format_font(font));
     });
 
     let font_color_box = appearance_color(b, &root, &sno, "font color", FontColor,
         ScenarioNode::get_mat_font_rgba, ScenarioNode::set_mat_font_rgba);
-    let update_weight = b.appearance_editor(&sno, FontWeight,
+    let update_weight = b.attribute_editor(&sno, FontWeight,
         ScenarioNode::get_mat_font_weight, ScenarioNode::set_mat_font_weight);
     let (font_weight_box, weight_dropdown) = font_weight_select_box(sno.clone(), update_weight);
-    b.watch_appearance(FontWeight, ScenarioNode::get_mat_font_weight, &weight_dropdown,
+    b.watch_attribute(FontWeight, ScenarioNode::get_mat_font_weight, &weight_dropdown,
         |dropdown, weight| select_font_weight(dropdown, &weight));
     let font_color_box_2 = appearance_color(b, &root, &sno, "font stroke", StrokeColor,
         ScenarioNode::get_mat_font_rgba_2, ScenarioNode::set_mat_font_rgba_2);
@@ -541,10 +540,10 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
     let vertical_check = CheckButton::builder().active(sno.get_node().get_mat_vertical().unwrap()).build();
     vertical_box.append(&vertical_label);
     vertical_box.append(&vertical_check);
-    let update_vertical = b.appearance_editor(&sno, Vertical,
+    let update_vertical = b.attribute_editor(&sno, Vertical,
         ScenarioNode::get_mat_vertical, ScenarioNode::set_mat_vertical);
     vertical_check.connect_toggled(move |check| update_vertical(check.is_active()));
-    b.watch_appearance(Vertical, ScenarioNode::get_mat_vertical, &vertical_check,
+    b.watch_attribute(Vertical, ScenarioNode::get_mat_vertical, &vertical_check,
         |check, value| check.set_active(value));
     if matches!(sno.get_node().get_label_type(), Some(LabelType::Ref | LabelType::RefNoRect)) {
         set_css_grayout(vec![vertical_label.clone().upcast::<Widget>()], true);
@@ -1080,38 +1079,29 @@ fn build_scene_attribute_box(sno      : ScenarioNodeObject,
     focus_tag
 }
 // build_page_attribute_box ////////////////////////////////
-fn build_page_attribute_box (p       : &scenario_node::Page,
-                             store   : gio::ListStore,
-                             sno     : ScenarioNodeObject,
-                             temp_box: &Box){
-    let page_box = Box::builder()
-        .orientation(Orientation::Horizontal)
-        .spacing(0)
-        .build();
-    let page_label = Label::new(Some("page"));
-    let page_entry = Entry::builder()
-        .vexpand(false)
-        .valign(Align::Start)
-        .build();
-
-    page_entry.set_buffer( &EntryBuffer::builder()
-                            .text(GString::from_string_checked(p.name.clone()).expect("page name is expected") ).build() );
-
-    page_entry.connect_changed(glib::clone!(@strong store, @strong sno => move |e| {
-        *sno.get_node().value.borrow_mut() =
-            scenario_node::Item::Page( scenario_node::Page{ name: String::from(e.buffer().text().as_str()) });
-        store.items_changed(sno.get_seq() as u32, 1, 1);
-    }));
-
-    page_box.append(&page_label);
-    page_box.append(&page_entry);
-
-    temp_box.append(&page_box);
+fn build_page_attribute_box(
+    attributes: &ScenarioNodeAttributeBox,
+    sno: &ScenarioNodeObject,
+    name: &str,
+    panel: &Box,
+) {
+    let row = Box::builder().orientation(Orientation::Horizontal).build();
+    let label = Label::new(Some("page"));
+    let entry = Entry::builder().text(name).vexpand(false).valign(Align::Start).build();
+    let update = attributes.attribute_editor(
+        sno, AttributeField::PageName, ScenarioNode::get_page_name, ScenarioNode::set_page_name,
+    );
+    entry.connect_text_notify(move |entry| update(entry.text().to_string()));
+    attributes.watch_attribute(AttributeField::PageName, ScenarioNode::get_page_name, &entry,
+        |entry, name| entry.set_text(&name));
+    row.append(&label);
+    row.append(&entry);
+    panel.append(&row);
 }
 // change_item_type /////////////////////////////////////////
 fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
     b.imp().mat_posdim_entry.set(None);
-    b.imp().appearance_sync.borrow_mut().clear();
+    b.imp().attribute_sync.borrow_mut().clear();
     b.imp().sno.borrow_mut().take();
     if b.imp().contents_box.borrow().is_some() {
         b.remove( &b.imp().contents_box.borrow_mut().clone().unwrap() );
@@ -1134,7 +1124,7 @@ fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
 
     match *sno.get_node().value.borrow(){
         scenario_node::Item::Page(ref p) => {
-            build_page_attribute_box(p, store, sno, &temp_box);
+            build_page_attribute_box(&b, &sno, &p.name, &temp_box);
             *b.imp().focus_tag.borrow_mut() = None;
         },
         scenario_node::Item::Mat(ref _m) | scenario_node::Item::Pmat(ref _m)=> {
@@ -1200,10 +1190,10 @@ impl ScenarioNodeAttributeBox {
         *self.imp().history.borrow_mut() = Some(history);
     }
 
-    fn appearance_editor<T: Clone + PartialEq + 'static>(
+    fn attribute_editor<T: Clone + PartialEq + 'static>(
         &self,
         sno: &ScenarioNodeObject,
-        field: AppearanceField,
+        field: AttributeField,
         get: fn(&ScenarioNode) -> Option<T>,
         set: fn(&ScenarioNode, T),
     ) -> impl Fn(T) + 'static {
@@ -1211,7 +1201,7 @@ impl ScenarioNodeAttributeBox {
         let node = sno.get_node();
         move |after| {
             let Some(view) = view.upgrade() else { return; };
-            if view.imp().syncing_appearance.get() || !view.shows_node(&node) {
+            if view.imp().syncing_attribute.get() || !view.shows_node(&node) {
                 return;
             }
             let Some(before) = get(&node) else { return; };
@@ -1220,21 +1210,21 @@ impl ScenarioNodeAttributeBox {
             }
             set(&node, after.clone());
             if let Some(history) = view.imp().history.borrow().as_ref() {
-                history.push_appearance(node.clone(), field, before, after, set);
+                history.push_attribute(node.clone(), field, before, after, set);
             }
-            view.redraw_previews();
+            view.notify_attribute_changed(&node, field);
         }
     }
 
-    fn watch_appearance<W: IsA<Object> + Clone, T: 'static>(
+    fn watch_attribute<W: IsA<Object> + Clone, T: 'static>(
         &self,
-        field: AppearanceField,
+        field: AttributeField,
         get: fn(&ScenarioNode) -> Option<T>,
         widget: &W,
         sync: impl Fn(&W, T) + 'static,
     ) {
         let widget = widget.downgrade();
-        self.imp().appearance_sync.borrow_mut().push((field, std::boxed::Box::new(move |node| {
+        self.imp().attribute_sync.borrow_mut().push((field, std::boxed::Box::new(move |node| {
             if let (Some(widget), Some(value)) = (widget.upgrade(), get(node)) {
                 sync(&widget, value);
             }
@@ -1246,17 +1236,27 @@ impl ScenarioNodeAttributeBox {
             .is_some_and(|selected| Rc::ptr_eq(&selected.get_node(), node))
     }
 
-    pub(crate) fn refresh_appearance(&self, node: &Rc<ScenarioNode>, field: AppearanceField) {
+    pub(crate) fn refresh_attribute(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
         if self.shows_node(node) {
-            let was_syncing = self.imp().syncing_appearance.replace(true);
-            for (watched, sync) in self.imp().appearance_sync.borrow().iter() {
+            let was_syncing = self.imp().syncing_attribute.replace(true);
+            for (watched, sync) in self.imp().attribute_sync.borrow().iter() {
                 if *watched == field {
                     sync(node);
                 }
             }
-            self.imp().syncing_appearance.set(was_syncing);
+            self.imp().syncing_attribute.set(was_syncing);
         }
-        self.redraw_previews();
+        self.notify_attribute_changed(node, field);
+    }
+
+    fn notify_attribute_changed(&self, node: &Rc<ScenarioNode>, field: AttributeField) {
+        if field == AttributeField::PageName {
+            if let Some(mediator) = self.imp().mediator.borrow().upgrade().and_downcast::<Isv2Mediator>() {
+                mediator.refresh_node_summary(node);
+            }
+        } else {
+            self.redraw_previews();
+        }
     }
 
     pub(crate) fn refresh_pos_dim(&self, node: &Rc<scenario_node::ScenarioNode>) {
@@ -1319,6 +1319,64 @@ mod tests {
                 caption.next_sibling().and_downcast::<W>()
             })
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn page_name_undo_redo_updates_the_target_without_selecting_it() {
+        fn has_label(widget: &Widget, expected: &str) -> bool {
+            widget.downcast_ref::<Label>().is_some_and(|label| label.label() == expected)
+                || std::iter::successors(widget.first_child(), |child| child.next_sibling())
+                    .any(|child| has_label(&child, expected))
+        }
+
+        gtk::test_synced(|| {
+            let history = Rc::new(OperationHistory::default());
+            let attributes = ScenarioNodeAttributeBox::new();
+            attributes.set_history(history.clone());
+
+            let store = gio::ListStore::new::<ScenarioNodeObject>();
+            let first = Rc::new(ScenarioNode::default());
+            let second = Rc::new(ScenarioNode::default());
+            for (node, name) in [(&first, "First"), (&second, "Second")] {
+                node.set_value(Item::Page(scenario_node::Page { name: name.to_owned() }));
+                store.append(&ScenarioNodeObject::new_from(node.clone()));
+            }
+            let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+            let selection = SingleSelection::new(Some(tree.clone()));
+            let list = crate::sno_list::build_tree_list_view(tree, selection.clone(), history.clone());
+            let mediator = Isv2Mediator::new();
+            mediator.set_property("list_view", &list);
+            attributes.set_mediator(mediator.upcast_ref::<Object>().downgrade());
+
+            let layout = Box::new(Orientation::Horizontal, 0);
+            layout.append(&list);
+            layout.append(&attributes);
+            let window = Window::builder().child(&layout).build();
+            window.present();
+            while glib::MainContext::default().iteration(false) {}
+
+            attributes.update_item_type(selection.clone());
+            let entry = row_control::<Entry>(&attributes.imp().contents_box.borrow().clone().unwrap(), "page");
+            entry.set_text("改名");
+            assert!(has_label(list.upcast_ref(), "Page:改名"));
+            assert!(Rc::ptr_eq(&history.undo().unwrap(), &first));
+            assert_eq!(entry.text(), "First");
+            assert!(has_label(list.upcast_ref(), "Page:First"));
+            assert!(history.undo().is_none());
+
+            selection.set_selected(1);
+            attributes.update_item_type(selection.clone());
+            let other_entry = row_control::<Entry>(&attributes.imp().contents_box.borrow().clone().unwrap(), "page");
+            assert!(Rc::ptr_eq(&history.redo().unwrap(), &first));
+            assert!(has_label(list.upcast_ref(), "Page:改名"));
+            assert_eq!(selection.selected(), 1);
+            assert_eq!(other_entry.text(), "Second");
+            assert_eq!(first.get_page_name().as_deref(), Some("改名"));
+            assert_eq!(second.get_page_name().as_deref(), Some("Second"));
+            assert!(history.redo().is_none());
+            window.close();
+        });
     }
 
     #[test]

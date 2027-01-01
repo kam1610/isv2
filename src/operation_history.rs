@@ -144,7 +144,8 @@ impl<T> ValueChange<T> {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AppearanceField {
+pub(crate) enum AttributeField {
+    PageName,
     Color,
     Round,
     TextPosition,
@@ -157,12 +158,12 @@ pub(crate) enum AppearanceField {
     Vertical,
 }
 
-type ApplyAppearance = dyn Fn(&ScenarioNode, bool);
+type ApplyAttribute = dyn Fn(&ScenarioNode, bool);
 
 enum NodeChange {
     Text(ValueChange<String>),
     PosDim(ValueChange<MatPosDim>),
-    Appearance(AppearanceField, Box<ApplyAppearance>),
+    Attribute(AttributeField, Box<ApplyAttribute>),
 }
 
 struct NodeEdit {
@@ -442,16 +443,16 @@ impl OperationHistory{
         self.push_node_edit(node, NodeChange::PosDim(ValueChange { before, after }));
     }
 
-    pub(crate) fn push_appearance<T: Clone + 'static>(
+    pub(crate) fn push_attribute<T: Clone + 'static>(
         &self,
         node: Rc<ScenarioNode>,
-        field: AppearanceField,
+        field: AttributeField,
         before: T,
         after: T,
         set: fn(&ScenarioNode, T),
     ) {
         let change = ValueChange { before, after };
-        self.push_node_edit(node, NodeChange::Appearance(field, Box::new(move |node, redo| {
+        self.push_node_edit(node, NodeChange::Attribute(field, Box::new(move |node, redo| {
             set(node, change.value(redo).clone());
         })));
     }
@@ -473,12 +474,16 @@ impl OperationHistory{
     }
 
     fn apply_node_edit(&self, edit: &NodeEdit, index: usize, redo: bool) -> bool {
-        if edit.node.get_mat_pos_dim().is_none() {
+        let compatible = match edit.change {
+            NodeChange::Attribute(AttributeField::PageName, _) => edit.node.is_page(),
+            _ => edit.node.is_mat() || edit.node.is_pmat(),
+        };
+        if !compatible {
             return false;
         }
 
         match &edit.change {
-            NodeChange::Appearance(_, apply) => apply(&edit.node, redo),
+            NodeChange::Attribute(_, apply) => apply(&edit.node, redo),
             NodeChange::Text(change) => edit.node.set_mat_text(change.value(redo)),
             NodeChange::PosDim(change) => {
                 let &(x, y, w, h) = change.value(redo);
@@ -493,9 +498,9 @@ impl OperationHistory{
                     view.refresh_text(&edit.node);
                 }
             }
-            NodeChange::Appearance(field, _) => {
+            NodeChange::Attribute(field, _) => {
                 if let Some(view) = self.attribute_box.upgrade() {
-                    view.refresh_appearance(&edit.node, *field);
+                    view.refresh_attribute(&edit.node, *field);
                 }
             }
             NodeChange::PosDim(_) => {

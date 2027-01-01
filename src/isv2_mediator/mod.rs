@@ -19,6 +19,11 @@ glib::wrapper! {
 
 impl Isv2Mediator{
     pub(crate) fn refresh_text(&self, node: &Rc<ScenarioNode>) {
+        self.refresh_node_summary(node);
+        self.redraw_previews();
+    }
+
+    pub(crate) fn refresh_node_summary(&self, node: &Rc<ScenarioNode>) {
         let list_view = self.imp().list_view.borrow().clone().downcast::<ListView>().expect("listview");
         if let Some(model) = list_view.model() {
             let row = (0..model.n_items()).find_map(|index| {
@@ -30,8 +35,6 @@ impl Isv2Mediator{
                 sno.notify("summary");
             }
         }
-
-        self.redraw_previews();
     }
 
     pub(crate) fn redraw_previews(&self) {

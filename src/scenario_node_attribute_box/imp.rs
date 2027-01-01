@@ -15,9 +15,9 @@ use gtk::subclass::prelude::*;
 use gtk::Widget;
 
 use crate::isv2_parameter::Isv2Parameter;
-use crate::operation_history::{AppearanceField, OperationHistory};
+use crate::operation_history::{AttributeField, OperationHistory};
 
-pub(super) type AppearanceSync = Box<dyn Fn(&crate::scenario_node::ScenarioNode)>;
+pub(super) type AttributeSync = Box<dyn Fn(&crate::scenario_node::ScenarioNode)>;
 use crate::scenario_node_object::ScenarioNodeObject;
 
 // Object holding the state
@@ -30,8 +30,8 @@ pub struct ScenarioNodeAttributeBox {
     pub(super) contents_box     : RefCell<Option<gtk::Box>>,
     pub(super) mediator         : RefCell<WeakRef<Object>>,
     pub(super) parameter        : RefCell<Option<Isv2Parameter>>,
-    pub(super) appearance_sync: RefCell<Vec<(AppearanceField, AppearanceSync)>>,
-    pub(super) syncing_appearance: Cell<bool>,
+    pub(super) attribute_sync: RefCell<Vec<(AttributeField, AttributeSync)>>,
+    pub(super) syncing_attribute: Cell<bool>,
     pub(super) syncing_pos_dim: Cell<bool>,
     pub(super) mat_posdim_entry : WeakRef<Entry>,
     pub(super) focus_tag        : RefCell<Option<Widget>>,
@@ -83,8 +83,8 @@ impl Default for ScenarioNodeAttributeBox {
             contents_box     : RefCell::new(None),
             mediator         : RefCell::new(WeakRef::new()),
             parameter        : RefCell::new(None),
-            appearance_sync : RefCell::new(Vec::new()),
-            syncing_appearance: Cell::new(false),
+            attribute_sync : RefCell::new(Vec::new()),
+            syncing_attribute: Cell::new(false),
             syncing_pos_dim : Cell::new(false),
             mat_posdim_entry : WeakRef::new(),
             focus_tag        : RefCell::new(None),

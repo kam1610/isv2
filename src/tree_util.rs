@@ -26,7 +26,6 @@ pub mod tree_manipulate{
     use crate::sno_list::get_parent_sno;
     use crate::sno_list::row_to_parent_row;
     use crate::sno_list::row_to_parent_store;
-    use crate::sno_list::selection_to_sno;
     use crate::tree_util::tree_manipulate;
     use crate::isv2_mediator::Isv2Mediator;
     use crate::scenario_node_object::remove_node;
@@ -80,39 +79,29 @@ pub mod tree_manipulate{
                 else if val == ActTreeNodeAddCmd::Pmat  as i32 { scenario_node::Item::Pmat(Mat::default()) }
                 else { println!("(act_tree_node_add) unexpected condition"); return; }
             };
-            // judge the node can be added to selected position
-            let (sno, store) =
-                if let Some((a,b)) = selection_to_sno(&sel) {
-                    (a,b)
-                } else {
-                    println!("no node is selected");
-                    let n = ScenarioNode::new(); // dummy node to indicate Group when empty list
-                    n.set_value(scenario_node::Item::Group);    // empty list is treated as a group
-                    let sno = ScenarioNodeObject::new_from( Rc::new(n) );
-                    (sno, gio::ListStore::with_type(ScenarioNodeObject::static_type()))
-                };
-            let sno_value = sno.get_node();
-            let sno_value = &*sno_value.value.borrow();
-            if !ScenarioNode::can_be_neighbor_or_child_auto(sno_value,
-                                                            &*new_node.get_node().value.borrow()){
-                return;
-            }
-            // confirm empty list
-            if sel.selected_item().is_none() {
-                let h= OperationHistoryItem::new_with_root_store(Operation::AddRoot,
-                                                                 &store,
-                                                                 &new_node);
-                hist.push(h);
-                let root_store= sel
-                    .model().unwrap().downcast::<TreeListModel>().expect("TreeListModel")
-                    .model().downcast::<gio::ListStore>().expect("ListStore");
+            let Some(selected) = sel.selected_item() else {
+                if !ScenarioNode::can_be_neighbor_or_child_auto(
+                    &scenario_node::Item::Group, &new_node.get_node().value.borrow(),
+                ) {
+                    return;
+                }
+                let root_store = sel.model().unwrap()
+                    .downcast::<TreeListModel>().expect("TreeListModel")
+                    .model().downcast::<ListStore>().expect("ListStore");
                 root_store.insert(0, &new_node);
+                hist.push(OperationHistoryItem::new_with_root_store(
+                    Operation::AddRoot, &root_store, &new_node,
+                ));
+                return;
+            };
+
+            let sel_row = selected.downcast_ref::<TreeListRow>().expect("TreeListRow is expected");
+            let sel_sno = sel_row.item().and_downcast::<ScenarioNodeObject>().expect("sno is expd");
+            if !ScenarioNode::can_be_neighbor_or_child_auto(
+                &sel_sno.get_node().value.borrow(), &new_node.get_node().value.borrow(),
+            ) {
                 return;
             }
-
-            let obj     = sel.selected_item().unwrap();
-            let sel_row = obj.downcast_ref::<TreeListRow>().expect("TreeListRow is expected");
-            let sel_sno = sel_row.item().and_downcast::<ScenarioNodeObject>().expect("sno is expd");
 
             let ope_type;
             // sel_belong_row //////////////////////////////////
@@ -345,4 +334,46 @@ pub mod tree_manipulate{
         }
     }
 
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        #[ignore = "requires a GTK display"]
+        fn first_root_addition_undoes_and_redoes_in_the_visible_tree() {
+            gtk::test_synced(|| {
+                for root_kind in [ActTreeNodeAddCmd::Group, ActTreeNodeAddCmd::Scene] {
+                    let root = ListStore::new::<ScenarioNodeObject>();
+                    let tree = TreeListModel::new(root.clone(), false, true, crate::my_creator);
+                    let selection = SingleSelection::new(Some(tree));
+                    let list = gtk::ListView::new(
+                        Some(selection.clone()), None::<gtk::ListItemFactory>,
+                    );
+                    let history = Rc::new(OperationHistory::new(list));
+                    let add = act_tree_node_add(selection.clone(), history.clone());
+
+                    add.activate(Some(&(ActTreeNodeAddCmd::Mat as i32).to_variant()));
+                    assert_eq!(selection.n_items(), 0);
+                    assert!(history.undo().is_none());
+
+                    add.activate(Some(&(root_kind as i32).to_variant()));
+                    assert_eq!(root.n_items(), 1);
+                    assert_eq!(selection.n_items(), 1);
+                    let node = root.item(0).and_downcast::<ScenarioNodeObject>().unwrap().get_node();
+                    assert!(Rc::ptr_eq(&history.undo().unwrap(), &node));
+                    assert_eq!(root.n_items(), 0);
+                    assert_eq!(selection.n_items(), 0);
+                    assert!(history.undo().is_none());
+
+                    assert!(Rc::ptr_eq(&history.redo().unwrap(), &node));
+                    assert_eq!(root.n_items(), 1);
+                    assert_eq!(selection.n_items(), 1);
+                    let restored = root.item(0).and_downcast::<ScenarioNodeObject>().unwrap().get_node();
+                    assert!(Rc::ptr_eq(&restored, &node));
+                    assert!(history.redo().is_none());
+                }
+            });
+        }
+    }
 }

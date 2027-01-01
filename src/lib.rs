@@ -239,6 +239,7 @@ pub fn build_ui(app: &Application) {
     let attribute_box = ScenarioNodeAttributeBox::new();
     mediator.set_property("attr_box", attribute_box.clone());
     attribute_box.set_parameter(Some(param.clone()));
+    attribute_box.set_history(history.clone());
     attribute_box.set_mediator(mediator.clone().upcast::<Object>().downgrade());
 
     selection_model.connect_selected_notify(glib::clone!(@strong mediator => move |s| {
@@ -286,6 +287,10 @@ pub fn build_ui(app: &Application) {
     preview_window.set_parameter(param.clone().downgrade());
 
     let text_view = ScenarioTextView::new();
+    text_view.set_history(history.clone());
+    selection_model.connect_selected_item_notify(glib::clone!(@weak text_view => move |selection| {
+        text_view.sno_selected(selection.clone());
+    }));
     let text_scroll_window = ScrolledWindow::builder()
         .hscrollbar_policy(PolicyType::Always)
         .vscrollbar_policy(PolicyType::Always)
@@ -380,6 +385,7 @@ pub fn build_ui(app: &Application) {
                                           param.clone(),
                                           mediator.clone(),
                                           selection_model.clone(),
+                                          history.clone(),
                                           window.clone());
     app.add_action(&act_open);
     let menu_item_open = MenuItem::new(Some("_Open"),

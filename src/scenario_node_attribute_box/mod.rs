@@ -46,7 +46,9 @@ use gtk::prelude::*;
 use gtk::{Label, Entry, Box, Widget, Orientation, Align};
 
 use crate::drawing_util::util;
+use crate::isv2_mediator::Isv2Mediator;
 use crate::isv2_parameter::Isv2Parameter;
+use crate::operation_history::{MatPosDim, OperationHistory};
 use crate::scenario_node::LabelType;
 use crate::scenario_node;
 use crate::scenario_node_object::ScenarioNodeObject;
@@ -342,6 +344,10 @@ fn label_type_select_box(sno              : ScenarioNodeObject,
 
     (label_box, label_entry.upcast::<Widget>())
 }
+fn format_pos_dim((x, y, w, h): MatPosDim) -> String {
+    format!("{x},{y},{w},{h}")
+}
+
 // mat_pos_dim_box /////////////////////////////////////////
 struct Isv2PosDimBox{
     pub posdim_box   : Box,
@@ -349,32 +355,33 @@ struct Isv2PosDimBox{
     pub posdim_entry : Entry
 }
 impl Isv2PosDimBox{
-    pub fn build(b        : &ScenarioNodeAttributeBox,
-                 sno      : ScenarioNodeObject,
-                 store    : gio::ListStore,
-                 mediator : WeakRef<Object>) -> Self{
+    pub fn build(b: &ScenarioNodeAttributeBox, sno: ScenarioNodeObject) -> Self {
         let posdim_box = Box::builder().orientation(Orientation::Horizontal).build();
         let posdim_label = Label::new(Some("x,y,w,h"));
-        let (x, y, w, h) = sno.get_node().get_mat_pos_dim().unwrap();
-        let posdim_str = format!("{},{},{},{}", x, y, w, h);
+        let posdim_str = format_pos_dim(sno.get_node().get_mat_pos_dim().unwrap());
         let posdim_entry = Entry::builder().buffer(&EntryBuffer::new(Some(posdim_str))).build();
-        posdim_entry.connect_changed( clone!( @strong sno,
-                                               @weak store,
-                                               @strong mediator => move |pe| {
-                                                   let t = pe.text();
-                                                   let v:Vec<&str> = t.split(",").collect();
-                                                   if v.len() != 4 { return; }
-                                                   if let ( Ok(x), Ok(y), Ok(w), Ok(h) ) =
-                                                       (i32::from_str_radix(v[0], 10),
-                                                        i32::from_str_radix(v[1], 10),
-                                                        i32::from_str_radix(v[2], 10),
-                                                        i32::from_str_radix(v[3], 10)) {
-                                                           sno.get_node().set_mat_pos_dim(x, y, w, h);
-                                                           store.items_changed(sno.get_seq() as u32, 1, 1);
-                                                           mediator.upgrade().unwrap()
-                                                               .emit_by_name::<()>("mat-attribute-changed", &[&sno]);
-                                                       }
-                                               }));
+        posdim_entry.connect_changed(clone!(@weak b, @strong sno => move |entry| {
+            if b.imp().syncing_pos_dim.get() || b.imp().mat_posdim_entry.upgrade().as_ref() != Some(entry) {
+                return;
+            }
+            let text = entry.text();
+            let fields: Vec<_> = text.split(',').collect();
+            let [x, y, w, h] = fields.as_slice() else { return; };
+            let (Ok(x), Ok(y), Ok(w), Ok(h)) = (x.parse(), y.parse(), w.parse(), h.parse()) else {
+                return;
+            };
+            let node = sno.get_node();
+            let Some(before) = node.get_mat_pos_dim() else { return; };
+            let after = (x, y, w, h);
+            if before == after {
+                return;
+            }
+            node.set_mat_pos_dim(x, y, w, h);
+            if let Some(history) = b.imp().history.borrow().as_ref() {
+                history.push_pos_dim(node, before, after);
+            }
+            b.redraw_previews();
+        }));
         b.imp().mat_posdim_entry.set(Some(&posdim_entry));
 
         posdim_box.append(&posdim_label);
@@ -506,7 +513,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                                                  &sno.get_node().get_mat_rgba().unwrap(),
                                                  |s, c| { s.get_node().set_mat_rgba(c) } ));
     // posdim //////////////////////////////////////////////
-    let posdim_box = Isv2PosDimBox::build(b, sno.clone(), store.clone(), mediator.clone());
+    let posdim_box = Isv2PosDimBox::build(b, sno.clone());
     // text pos ///////////////////////////////////////////
     let text_pos_box = Isv2PosBox::build(sno.clone(), store.clone(), mediator.clone());
 
@@ -1171,6 +1178,8 @@ fn build_page_attribute_box (p       : &scenario_node::Page,
 }
 // change_item_type /////////////////////////////////////////
 fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
+    b.imp().mat_posdim_entry.set(None);
+    b.imp().sno.borrow_mut().take();
     if b.imp().contents_box.borrow().is_some() {
         b.remove( &b.imp().contents_box.borrow_mut().clone().unwrap() );
     }
@@ -1248,20 +1257,42 @@ impl ScenarioNodeAttributeBox {
             "sno-move-resize",
             false,
             closure_local!(|b: Self, s: ScenarioNodeObject| {
-                // "mat-attribute-changed" message will be sent to the mediator
-                // by the changed-closure of posdim_entry is not necessary,
-                // but there is no disadvantage other than performance, so this version allows it.
-                if Rc::ptr_eq( &s.get_node(), &b.imp().sno.borrow().as_ref().unwrap().get_node()  ) {
-                    if let Some(entry) = b.imp().mat_posdim_entry.upgrade() {
-                        let (x,y,w,h) = s.get_node().get_mat_pos_dim().unwrap();
-                        let posdim_str = format!("{},{},{},{}", x, y, w, h);
-                        entry.set_text( &posdim_str );
-                    }
-                }
+                b.sync_pos_dim(&s.get_node());
             }));
 
         obj
     }
+    pub(crate) fn set_history(&self, history: Rc<OperationHistory>) {
+        history.set_attribute_box(self);
+        *self.imp().history.borrow_mut() = Some(history);
+    }
+
+    pub(crate) fn refresh_pos_dim(&self, node: &Rc<scenario_node::ScenarioNode>) {
+        self.sync_pos_dim(node);
+        self.redraw_previews();
+    }
+
+    fn sync_pos_dim(&self, node: &Rc<scenario_node::ScenarioNode>) {
+        let selected = self.imp().sno.borrow().as_ref().map(ScenarioNodeObject::get_node);
+        if !selected.is_some_and(|selected| Rc::ptr_eq(&selected, node)) {
+            return;
+        }
+        let Some(entry) = self.imp().mat_posdim_entry.upgrade() else { return; };
+        let Some(pos_dim) = node.get_mat_pos_dim() else { return; };
+        let text = format_pos_dim(pos_dim);
+        if entry.text() != text {
+            let was_syncing = self.imp().syncing_pos_dim.replace(true);
+            entry.set_text(&text);
+            self.imp().syncing_pos_dim.set(was_syncing);
+        }
+    }
+
+    fn redraw_previews(&self) {
+        if let Some(mediator) = self.imp().mediator.borrow().upgrade().and_downcast::<Isv2Mediator>() {
+            mediator.redraw_previews();
+        }
+    }
+
     pub fn update_item_type(&self, s: SingleSelection){
         change_item_type(self.clone(), s);
     }
@@ -1278,5 +1309,66 @@ impl ScenarioNodeAttributeBox {
 impl Default for ScenarioNodeAttributeBox {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview_window::PreviewWindow;
+    use crate::scenario_node::{Item, Mat, ScenarioNode};
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn pos_dim_undo_redo_keeps_other_attributes_and_selection() {
+        gtk::test_synced(|| {
+            let history = Rc::new(OperationHistory::default());
+            let attributes = ScenarioNodeAttributeBox::new();
+            attributes.set_history(history.clone());
+
+            let mediator = Isv2Mediator::new();
+            mediator.set_property("preview_window", PreviewWindow::new());
+            mediator.set_property("full_preview_window", Some(PreviewWindow::new()));
+            attributes.set_mediator(mediator.upcast_ref::<Object>().downgrade());
+
+            let first = Rc::new(ScenarioNode::default());
+            first.set_value(Item::Mat(Mat::default()));
+            first.set_mat_pos_dim(1, 2, 30, 40);
+            let sno = ScenarioNodeObject::new_from(first.clone());
+            *attributes.imp().sno.borrow_mut() = Some(sno.clone());
+            let first_entry = Isv2PosDimBox::build(&attributes, sno).posdim_entry;
+
+            first_entry.set_text("10,20,300");
+            assert!(!history.undo());
+            first_entry.set_text("10,20,300,400");
+            first.set_mat_text("separate edit");
+            assert_eq!(first.get_mat_pos_dim(), Some((10, 20, 300, 400)));
+
+            assert!(history.undo());
+            assert_eq!(first_entry.text(), "1,2,30,40");
+            assert_eq!(first.get_mat_text().as_deref(), Some("separate edit"));
+            assert!(!history.undo());
+            assert!(history.redo());
+            assert_eq!(first_entry.text(), "10,20,300,400");
+
+            let second = Rc::new(ScenarioNode::default());
+            second.set_value(Item::Pmat(Mat::default()));
+            second.set_mat_pos_dim(5, 6, 70, 80);
+            let sno = ScenarioNodeObject::new_from(second.clone());
+            *attributes.imp().sno.borrow_mut() = Some(sno.clone());
+            let second_entry = Isv2PosDimBox::build(&attributes, sno).posdim_entry;
+            assert!(history.undo());
+            assert_eq!(first.get_mat_pos_dim(), Some((1, 2, 30, 40)));
+            assert_eq!(second_entry.text(), "5,6,70,80");
+            assert_eq!(second.get_mat_pos_dim(), Some((5, 6, 70, 80)));
+
+            // A preview drag updates the field from the model without recording an edit.
+            second.set_mat_pos_dim(6, 6, 70, 80);
+            let sno = ScenarioNodeObject::new_from(second);
+            attributes.emit_by_name::<()>("sno-move-resize", &[&sno]);
+            assert_eq!(second_entry.text(), "6,6,70,80");
+            assert!(history.redo());
+            assert_eq!(first.get_mat_pos_dim(), Some((10, 20, 300, 400)));
+        });
     }
 }

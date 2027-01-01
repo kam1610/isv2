@@ -242,20 +242,20 @@ fn font_weight_select_box(
     (weight_box, weight_dd)
 }
 // label_type_select_box ///////////////////////////////////
-fn label_type_select_box(sno              : ScenarioNodeObject,
-                         gray_list        : Vec<impl IsA<Widget>>,
-                         gray_list_posdim : Vec<impl IsA<Widget>>,
-                         store            : gio::ListStore,
-                         mediator         : WeakRef<Object>,
-                         mediator_msg     : String) -> (Box, Widget) {
+fn label_type_select_box(
+    attributes: &ScenarioNodeAttributeBox,
+    sno: &ScenarioNodeObject,
+    gray_list: Vec<Widget>,
+    gray_list_posdim: Vec<Widget>,
+) -> (Box, Widget) {
+    const TYPES: [LabelType; 4] = [LabelType::None, LabelType::Def, LabelType::Ref, LabelType::RefNoRect];
     let label_box        = Box::builder().orientation(Orientation::Horizontal).build();
     let label_dd_factory = SignalListItemFactory::new();
     let label_type_store = gio::ListStore::with_type( StringObject::static_type() );
     let label_label      = Label::new(Some("label type"));
-    label_type_store.insert(0, &StringObject::new( LabelType::None.pretty_format()      ));
-    label_type_store.insert(1, &StringObject::new( LabelType::Def.pretty_format()       ));
-    label_type_store.insert(2, &StringObject::new( LabelType::Ref.pretty_format()       ));
-    label_type_store.insert(3, &StringObject::new( LabelType::RefNoRect.pretty_format() ));
+    for kind in TYPES {
+        label_type_store.append(&StringObject::new(kind.pretty_format()));
+    }
     let label_dd = DropDown::builder().model(&label_type_store).factory(&label_dd_factory).build();
     label_dd_factory.connect_setup(move |_, list_item|{
         let label = Label::new(None);
@@ -272,50 +272,41 @@ fn label_type_select_box(sno              : ScenarioNodeObject,
     });
     label_dd.set_factory(Some(&label_dd_factory));
 
-    // select default label type by sno
-    for i in 0..label_type_store.n_items() {
-        let s = label_type_store.item(i).and_downcast::<StringObject>().expect("string object");
-        if &s.string() == sno.get_node().get_label_type().unwrap().pretty_format() {
-            label_dd.set_selected(i);
-        }
-    }
-    // selected_notify
-    let gray_list = Rc::new(gray_list);
-    label_dd.connect_selected_notify( clone!( @strong gray_list,
-                                              @weak   sno,
-                                              @weak   store,
-                                              @strong mediator,
-                                              @strong mediator_msg => move |dd|{
-                                                  let item = dd.selected_item().unwrap();
-                                                  let s = item.downcast_ref::<StringObject>().expect("string_object");
-                                                  if LabelType::from( &s.string() ) == LabelType::Ref {
-                                                      set_css_grayout(gray_list_posdim.to_vec(), true);
-                                                      set_css_grayout(gray_list.to_vec(),        true); }
-                                                  else if LabelType::from( &s.string() ) == LabelType::RefNoRect{
-                                                      set_css_grayout(gray_list_posdim.to_vec(), false);
-                                                      set_css_grayout(gray_list.to_vec(),        true); }
-                                                  else {
-                                                      set_css_grayout(gray_list_posdim.to_vec(), false);
-                                                      set_css_grayout(gray_list.to_vec(),        false);
-                                                  }
-                                                  sno.get_node().set_label_type( LabelType::from( &s.string() ) );
-                                                  store.items_changed(sno.get_seq() as u32, 1, 1);
-                                                  mediator.upgrade().unwrap().emit_by_name::<()>(&mediator_msg, &[&sno]);
-                                              }));
-    // key controller
-    let kctrl = dropdown_key_controller(label_dd.clone());
-    label_dd.add_controller(kctrl);
+    let set_selection = |dropdown: &DropDown, kind: LabelType| {
+        dropdown.set_selected(TYPES.iter().position(|value| *value == kind).unwrap() as u32);
+    };
+    let update_gray = move |kind| {
+        set_css_grayout(gray_list_posdim.clone(), kind == LabelType::Ref);
+        set_css_grayout(gray_list.clone(), matches!(kind, LabelType::Ref | LabelType::RefNoRect));
+    };
+    let initial = sno.get_node().get_label_type().unwrap();
+    set_selection(&label_dd, initial);
+    update_gray(initial);
 
-    let label_entry  = Entry::builder()
-         .buffer(&EntryBuffer::new( sno.get_node().get_label() ))
-         .build();
-    label_entry.connect_changed( clone!( @weak sno,
-                                         @weak store,
-                                         @strong mediator => move |entry|{
-                                             sno.get_node().set_label( Some( entry.text().to_string() ) );
-                                             store.items_changed(sno.get_seq() as u32, 1, 1);
-                                             mediator.upgrade().unwrap().emit_by_name::<()>(&mediator_msg, &[&sno]);
-                                         }));
+    let update_kind = attributes.attribute_editor(
+        sno, AttributeField::LabelKind, ScenarioNode::get_label_type, ScenarioNode::set_label_type,
+    );
+    label_dd.connect_selected_notify(move |dropdown| {
+        if let Some(&kind) = TYPES.get(dropdown.selected() as usize) {
+            update_gray(kind);
+            update_kind(kind);
+        }
+    });
+    attributes.watch_attribute(
+        AttributeField::LabelKind, ScenarioNode::get_label_type, &label_dd, set_selection,
+    );
+    label_dd.add_controller(dropdown_key_controller(label_dd.clone()));
+
+    let get_text = |node: &ScenarioNode| node.get_label_type().map(|_| node.get_label());
+    let label_entry = Entry::builder().text(sno.get_node().get_label().unwrap_or_default()).build();
+    let update_text = attributes.attribute_editor(
+        sno, AttributeField::LabelText, get_text, ScenarioNode::set_label,
+    );
+    label_entry.connect_text_notify(move |entry| update_text(Some(entry.text().to_string())));
+    attributes.watch_attribute(
+        AttributeField::LabelText, get_text, &label_entry,
+        |entry, text| entry.set_text(text.as_deref().unwrap_or_default()),
+    );
 
     label_box.append(&label_label);
     label_box.append(&label_dd);
@@ -454,8 +445,6 @@ fn attribute_color(
 // build_mat_attribute_box ////////////////////////////////
 fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
                            root      : Root,
-                           mediator  : WeakRef<Object>,
-                           store     : gio::ListStore,
                            sno       : ScenarioNodeObject,
                            temp_box  : &Box,
                            parameter : Isv2Parameter) -> Widget{
@@ -566,12 +555,7 @@ fn build_mat_attribute_box(b         : &ScenarioNodeAttributeBox,
     let gray_list_posdim = vec![posdim_box.posdim_label.upcast_ref::<Widget>().clone(),
                                 posdim_box.posdim_entry.upcast_ref::<Widget>().clone()];
 
-    let (label_box, focus_tag) = label_type_select_box(sno.clone(),
-                                                       gray_list,
-                                                       gray_list_posdim,
-                                                       store.clone(),
-                                                       mediator.clone(),
-                                                       "mat-attribute-changed".to_string());
+    let (label_box, focus_tag) = label_type_select_box(b, &sno, gray_list, gray_list_posdim);
 
     // apply to temp_box
     //temp_box.append(&name_box);
@@ -1004,8 +988,6 @@ fn set_file_dialog_initial_path(file_dialog: &FileDialog,
 fn build_scene_attribute_box(b        : &ScenarioNodeAttributeBox,
                              sno      : ScenarioNodeObject,
                              root     : Root,
-                             mediator : WeakRef<Object>,
-                             store    : gio::ListStore,
                              temp_box : &Box,
                              parameter: Isv2Parameter) -> Widget{
     // bgimg ///////////////////////////////////////////////
@@ -1025,18 +1007,7 @@ fn build_scene_attribute_box(b        : &ScenarioNodeAttributeBox,
                          bg_color_box.color_entry.upcast_ref::<Widget>().clone(),
                          crop_editor.crop_label.upcast_ref::<Widget>().clone(),
                          crop_editor.crop_entry.upcast_ref::<Widget>().clone()];
-    let (label_box, focus_tag) = label_type_select_box(sno.clone(),
-                                                       gray_list.clone(),
-                                                       Vec::<Widget>::new(),
-                                                       store.clone(),
-                                                       mediator.clone(),
-                                                       "scene-attribute-changed".to_string());
-
-
-    // initial gray out accoding to label
-    if sno.get_node().get_label_type() == Some(LabelType::Ref) {
-        set_css_grayout(gray_list, true);
-    }
+    let (label_box, focus_tag) = label_type_select_box(b, &sno, gray_list, Vec::new());
 
     // apply to temp_box
     temp_box.append(&label_box);
@@ -1078,7 +1049,7 @@ fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
     let temp_box = gtk::Box::builder()
         .orientation(Orientation::Vertical)
         .build();
-    let (sno, store) =
+    let (sno, _store) =
         if let Some((a,b)) = selection_to_sno(&s) { (a,b) } else {
             let label = Label::new(Some("no item is selected"));
             temp_box.append(&label);
@@ -1098,8 +1069,6 @@ fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
         scenario_node::Item::Mat(ref _m) | scenario_node::Item::Pmat(ref _m)=> {
             let focus_tag = build_mat_attribute_box(&b,
                                                     b.root().unwrap(),
-                                                    b.imp().mediator.borrow().clone(),
-                                                    store,
                                                     sno,
                                                     &temp_box,
                                                     b.imp().parameter.borrow().clone().unwrap());
@@ -1108,8 +1077,6 @@ fn change_item_type(b: ScenarioNodeAttributeBox, s: SingleSelection){
         scenario_node::Item::Scene(_) => {
             let focus_tag = build_scene_attribute_box(&b, sno,
                                                       b.root().unwrap(),
-                                                      b.imp().mediator.borrow().clone(),
-                                                      store,
                                                       &temp_box,
                                                       b.imp().parameter.borrow().clone().unwrap());
             *b.imp().focus_tag.borrow_mut() = Some(focus_tag);
@@ -1253,6 +1220,13 @@ impl ScenarioNodeAttributeBox {
         match field {
             AttributeField::PageName => mediator.refresh_node_summary(node),
             AttributeField::SceneCrop => mediator.reload_scene_backgrounds(),
+            AttributeField::LabelKind | AttributeField::LabelText => {
+                if node.is_scene() {
+                    mediator.reload_scene_backgrounds();
+                } else {
+                    mediator.refresh_preview_mat_references();
+                }
+            }
             AttributeField::BackgroundPath | AttributeField::BackgroundEnabled if node.is_scene() => {
                 if field == AttributeField::BackgroundPath {
                     mediator.refresh_node_summary(node);
@@ -1323,6 +1297,57 @@ mod tests {
                 caption.next_sibling().and_downcast::<W>()
             })
             .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn label_text_and_kind_restore_independently() {
+        gtk::test_synced(|| {
+            for item in [Item::Scene(Default::default()), Item::Mat(Mat::default()), Item::Pmat(Mat::default())] {
+                let history = Rc::new(OperationHistory::default());
+                let attributes = ScenarioNodeAttributeBox::new();
+                attributes.set_history(history.clone());
+                attributes.set_parameter(Some(Isv2Parameter::new()));
+                let window = Window::builder().child(&attributes).build();
+                let node = Rc::new(ScenarioNode::default());
+                node.set_value(item);
+                let store = gio::ListStore::new::<ScenarioNodeObject>();
+                store.append(&ScenarioNodeObject::new_from(node.clone()));
+                let tree = gtk::TreeListModel::new(store, false, true, crate::my_creator);
+                let selection = SingleSelection::new(Some(tree));
+                attributes.update_item_type(selection.clone());
+                let panel = attributes.imp().contents_box.borrow().clone().unwrap();
+                let dropdown = row_control::<DropDown>(&panel, "label type");
+                let entry = dropdown.next_sibling().and_downcast::<Entry>().unwrap();
+                let color_row = if node.is_scene() { "bg color" } else { "mat color" };
+                let color = row_control::<Entry>(&panel, color_row);
+
+                dropdown.set_selected(1);
+                entry.set_text("共有");
+                dropdown.set_selected(2);
+                assert!(color.has_css_class("label_ref_gray_out"));
+                assert!(history.undo().is_some());
+                assert_eq!(node.get_label_type(), Some(LabelType::Def));
+                assert!(!color.has_css_class("label_ref_gray_out"));
+                assert_eq!(entry.text(), "共有");
+                assert!(history.undo().is_some());
+                assert_eq!(node.get_label(), None);
+                assert_eq!(entry.text(), "");
+                assert!(history.undo().is_some());
+                assert_eq!(dropdown.selected(), 0);
+                assert!(history.undo().is_none());
+
+                for _ in 0..3 {
+                    assert!(Rc::ptr_eq(&history.redo().unwrap(), &node));
+                }
+                assert_eq!(dropdown.selected(), 2);
+                assert_eq!(entry.text(), "共有");
+                assert!(color.has_css_class("label_ref_gray_out"));
+                assert_eq!(selection.selected(), 0);
+                assert!(history.redo().is_none());
+                window.close();
+            }
+        });
     }
 
     #[test]

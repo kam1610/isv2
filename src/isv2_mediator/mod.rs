@@ -37,27 +37,24 @@ impl Isv2Mediator{
         }
     }
 
-    pub(crate) fn reload_scene_backgrounds(&self) {
-        self.imp().preview_window.borrow().downcast_ref::<PreviewWindow>()
-            .expect("preview window")
-            .reload_scene_background();
+    fn for_each_preview(&self, update: impl Fn(&PreviewWindow)) {
+        let preview = self.imp().preview_window.borrow();
+        update(preview.downcast_ref::<PreviewWindow>().expect("preview window"));
         if let Some(preview) = self.imp().full_preview_window.borrow().as_ref() {
-            preview.downcast_ref::<PreviewWindow>()
-                .expect("preview window")
-                .reload_scene_background();
+            update(preview.downcast_ref::<PreviewWindow>().expect("preview window"));
         }
     }
 
+    pub(crate) fn reload_scene_backgrounds(&self) {
+        self.for_each_preview(PreviewWindow::reload_scene_background);
+    }
+
+    pub(crate) fn refresh_preview_mat_references(&self) {
+        self.for_each_preview(PreviewWindow::refresh_mat_references);
+    }
+
     pub(crate) fn redraw_previews(&self) {
-        // Previews read text and geometry from the model when drawing the current page.
-        self.imp().preview_window.borrow().downcast_ref::<PreviewWindow>()
-            .expect("preview window")
-            .queue_draw();
-        if let Some(preview) = self.imp().full_preview_window.borrow().as_ref() {
-            preview.downcast_ref::<PreviewWindow>()
-                .expect("preview window")
-                .queue_draw();
-        }
+        self.for_each_preview(|preview| preview.queue_draw());
     }
 
     pub(crate) fn watch_tree_history(&self, history: &OperationHistory, selection: &SingleSelection) {

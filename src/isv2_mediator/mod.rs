@@ -12,7 +12,6 @@ use crate::operation_history::OperationHistory;
 use crate::preview_window::PreviewWindow;
 use crate::scenario_node::ScenarioNode;
 use crate::scenario_node_object::ScenarioNodeObject;
-use crate::sno_list::get_belong_model;
 
 glib::wrapper! {
     pub struct Isv2Mediator(ObjectSubclass<imp::Isv2Mediator>);
@@ -103,12 +102,8 @@ impl Isv2Mediator{
             "sno-move-resize",
             false,
             closure_local!(|mediator: Self, s: ScenarioNodeObject| {
-                let lv = mediator.imp().list_view.borrow().clone().downcast::<ListView>().expect("listview");
-                let (model, pos) = get_belong_model( lv, s.get_node(), false );
-                if let Some(m) = model {
-                    m.items_changed(pos, 1, 1);
-                }
                 mediator.imp().attr_box.borrow().emit_by_name::<()>("sno-move-resize", &[&s]);
+                mediator.redraw_previews();
             }));
         // scene-attribute-changed /////////////////////////
         obj.connect_closure(

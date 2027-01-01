@@ -218,32 +218,32 @@ mod tests {
 
         selection.set_selected(1);
         assert_eq!(buffer_text(), "other");
-        assert!(history.undo());
+        assert!(history.undo().is_some());
         assert_eq!(first.get_mat_text().as_deref(), Some("original"));
         assert!(has_label(list.upcast_ref(), "Mat:original"));
         assert_eq!(selection.selected(), 1);
         assert_eq!(buffer_text(), "other");
 
         selection.set_selected(0);
-        assert!(history.redo());
+        assert!(history.redo().is_some());
         assert_eq!(buffer_text(), "updated");
-        assert!(history.undo());
+        assert!(history.undo().is_some());
         assert_eq!(buffer_text(), "original");
         replace("branched");
-        assert!(!history.redo());
-        assert!(history.undo());
+        assert!(history.redo().is_none());
+        assert!(history.undo().is_some());
         store.remove(1);
-        assert!(history.undo());
+        assert!(history.undo().is_some());
         assert_eq!(store.n_items(), 0);
         assert!(!view.is_editable());
         assert_eq!(buffer_text(), "");
-        assert!(history.redo());
-        assert!(history.redo());
+        assert!(history.redo().is_some());
+        assert!(history.redo().is_some());
         assert_eq!(first.get_mat_text().as_deref(), Some("branched"));
 
         history.clear();
-        assert!(!history.undo());
-        assert!(!history.redo());
+        assert!(history.undo().is_none());
+        assert!(history.redo().is_none());
         window.close();
     }
 }

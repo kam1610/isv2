@@ -138,25 +138,21 @@ impl PreviewWindow {
         gesture_ctrl.connect_begin(|gesture, _|{
             let pwin = gesture.widget().downcast::<PreviewWindow>().expect("preview window");
             if pwin.imp().area_state.get() != CursorState::None {
-                pwin.set_transforming(true);
-                // save current mouse position
-                let (px,py) = gesture.point(None).unwrap();
+                let rect = pwin.imp().target_sn.borrow().as_ref()
+                    .and_then(|node| node.get_mat_pos_dim());
+                let (Some(rect), Some((px, py))) = (rect, gesture.point(None)) else {
+                    return;
+                };
                 let scale = 1.0 / pwin.imp().tgt_to_pwin_scale.get();
-                let (px,py) = ((px * scale), (py * scale));
-                pwin.imp().begin_point.set((px as i32, py as i32));
-                // save original mat's position
-                let sn = pwin.imp().target_sn.borrow().as_ref().unwrap().clone();
-                if let Some((x, y, _, _)) = sn.get_mat_pos_dim(){
-                    pwin.imp().mat_orig_point.set( (x, y) );
-                }
-
-                // TODO: prepare history
+                pwin.imp().begin_point.set(((px * scale) as i32, (py * scale) as i32));
+                pwin.imp().mat_orig_rect.set(Some(rect));
+                pwin.set_transforming(true);
             }
         });
         gesture_ctrl.connect_update(|gesture, _|{
             let pwin = gesture.widget().downcast::<PreviewWindow>().expect("preview window");
             let scale = 1.0 / pwin.imp().tgt_to_pwin_scale.get();
-            let (px,py) = gesture.point(None).unwrap();
+            let Some((px, py)) = gesture.point(None) else { return; };
             let (px,py) = ((px * scale), (py * scale));
             let px = px as i32;
             let py = py as i32;
@@ -165,7 +161,7 @@ impl PreviewWindow {
                 let sn = pwin.imp().target_sn.borrow().as_ref().unwrap().clone();
                 if let Some((x, y, w, h)) = sn.get_mat_pos_dim(){
                     let (begin_x, begin_y) = pwin.imp().begin_point.get();
-                    let (mat_orig_x, mat_orig_y) = pwin.imp().mat_orig_point.get();
+                    let (mat_orig_x, mat_orig_y, _, _) = pwin.imp().mat_orig_rect.get().unwrap();
                     let (new_x, new_y, new_w, new_h) =
                         util::gesture_update_rect(x, y, w, h,
                                                   begin_x, begin_y,
@@ -178,26 +174,13 @@ impl PreviewWindow {
                 }
             }
         });
-        gesture_ctrl.connect_end(|gesture, _|{
-
-            let pwin = gesture.widget().downcast::<PreviewWindow>().expect("preview window");
-
-            if pwin.get_transforming() {
-
-                let sno = ScenarioNodeObject::new_from( pwin.imp().target_sn.borrow().as_ref().unwrap().clone() );
-                pwin.imp().mediator.borrow().upgrade().unwrap().emit_by_name::<()>("sno-move-resize", &[&sno]);
-
-                // TODO: history
-
-                pwin.set_transforming(false);
-                *pwin.imp().target_sn.borrow_mut() = None;
-
-                // after gesture, if gesture starts before the motion,
-                // unwrap target_sn will fail which is set in detect_edge_of_area() called by the motion.
-                // therefore those states are reset to prevent condition in connect_begin()
-                pwin.imp().area_state.set(CursorState::None);
-                pwin.set_cursor_from_name( None );
-            }
+        gesture_ctrl.connect_end(|gesture, _| {
+            let preview = gesture.widget().downcast::<PreviewWindow>().expect("preview window");
+            preview.finish_transform(false);
+        });
+        gesture_ctrl.connect_cancel(|gesture, _| {
+            let preview = gesture.widget().downcast::<PreviewWindow>().expect("preview window");
+            preview.finish_transform(true);
         });
         obj.add_controller(gesture_ctrl);
 
@@ -300,6 +283,39 @@ impl PreviewWindow {
 
         obj
     }
+    pub(crate) fn set_history(&self, history: &Rc<crate::operation_history::OperationHistory>) {
+        *self.imp().history.borrow_mut() = Rc::downgrade(history);
+    }
+
+    fn finish_transform(&self, cancelled: bool) {
+        if !self.get_transforming() {
+            return;
+        }
+        self.set_transforming(false);
+        self.imp().area_state.set(CursorState::None);
+        self.set_cursor_from_name(None);
+        let target = self.imp().target_sn.borrow_mut().take();
+        let original = self.imp().mat_orig_rect.take();
+        let (Some(node), Some(before)) = (target, original) else { return; };
+        let Some(after) = node.get_mat_pos_dim() else { return; };
+        if before == after {
+            return;
+        }
+
+        if cancelled {
+            let (x, y, w, h) = before;
+            node.set_mat_pos_dim(x, y, w, h);
+        } else if let Some(history) = self.imp().history.borrow().upgrade() {
+            history.push_pos_dim(node.clone(), before, after);
+        }
+
+        self.queue_draw();
+        if let Some(mediator) = self.imp().mediator.borrow().upgrade() {
+            let sno = ScenarioNodeObject::new_from(node);
+            mediator.emit_by_name::<()>("sno-move-resize", &[&sno]);
+        }
+    }
+
     pub fn get_buf(&self) -> Option<Pixbuf>{
         if let Some(ref p) = &*self.imp().buf.borrow() {
             Some( p.clone() )
@@ -926,6 +942,44 @@ mod tests {
     use crate::operation_history::{history_keys, OperationHistory};
     use crate::sno_list::build_tree_list_view;
     use crate::tree_util::tree_manipulate::{act_tree_node_add, ActTreeNodeAddCmd};
+
+    #[test]
+    #[ignore = "requires a GTK display"]
+    fn transform_records_one_edit_and_returns_the_affected_node() {
+        gtk::test_synced(|| {
+            let preview = PreviewWindow::new();
+            let history = Rc::new(OperationHistory::default());
+            preview.set_history(&history);
+            let mat = Rc::new(ScenarioNode::default());
+            mat.set_value(Item::Mat(Default::default()));
+            mat.set_mat_pos_dim(1, 2, 30, 40);
+            let begin = || {
+                *preview.imp().target_sn.borrow_mut() = Some(mat.clone());
+                preview.imp().mat_orig_rect.set(mat.get_mat_pos_dim());
+                preview.set_transforming(true);
+            };
+
+            begin();
+            mat.set_mat_pos_dim(5, 6, 32, 43);
+            mat.set_mat_pos_dim(7, 8, 35, 45);
+            preview.finish_transform(false);
+            assert!(Rc::ptr_eq(&history.undo().unwrap(), &mat));
+            assert_eq!(mat.get_mat_pos_dim(), Some((1, 2, 30, 40)));
+            assert!(history.undo().is_none());
+            assert!(Rc::ptr_eq(&history.redo().unwrap(), &mat));
+            assert_eq!(mat.get_mat_pos_dim(), Some((7, 8, 35, 45)));
+
+            begin();
+            preview.finish_transform(false);
+            begin();
+            mat.set_mat_pos_dim(9, 10, 40, 50);
+            preview.finish_transform(true);
+            assert_eq!(mat.get_mat_pos_dim(), Some((7, 8, 35, 45)));
+            assert!(history.undo().is_some());
+            assert_eq!(mat.get_mat_pos_dim(), Some((1, 2, 30, 40)));
+            assert!(history.undo().is_none());
+        });
+    }
 
     #[test]
     #[ignore = "requires a GTK display"]

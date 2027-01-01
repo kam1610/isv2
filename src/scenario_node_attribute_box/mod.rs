@@ -1339,16 +1339,16 @@ mod tests {
             let first_entry = Isv2PosDimBox::build(&attributes, sno).posdim_entry;
 
             first_entry.set_text("10,20,300");
-            assert!(!history.undo());
+            assert!(history.undo().is_none());
             first_entry.set_text("10,20,300,400");
             first.set_mat_text("separate edit");
             assert_eq!(first.get_mat_pos_dim(), Some((10, 20, 300, 400)));
 
-            assert!(history.undo());
+            assert!(history.undo().is_some());
             assert_eq!(first_entry.text(), "1,2,30,40");
             assert_eq!(first.get_mat_text().as_deref(), Some("separate edit"));
-            assert!(!history.undo());
-            assert!(history.redo());
+            assert!(history.undo().is_none());
+            assert!(history.redo().is_some());
             assert_eq!(first_entry.text(), "10,20,300,400");
 
             let second = Rc::new(ScenarioNode::default());
@@ -1357,7 +1357,7 @@ mod tests {
             let sno = ScenarioNodeObject::new_from(second.clone());
             *attributes.imp().sno.borrow_mut() = Some(sno.clone());
             let second_entry = Isv2PosDimBox::build(&attributes, sno).posdim_entry;
-            assert!(history.undo());
+            assert!(history.undo().is_some());
             assert_eq!(first.get_mat_pos_dim(), Some((1, 2, 30, 40)));
             assert_eq!(second_entry.text(), "5,6,70,80");
             assert_eq!(second.get_mat_pos_dim(), Some((5, 6, 70, 80)));
@@ -1367,7 +1367,7 @@ mod tests {
             let sno = ScenarioNodeObject::new_from(second);
             attributes.emit_by_name::<()>("sno-move-resize", &[&sno]);
             assert_eq!(second_entry.text(), "6,6,70,80");
-            assert!(history.redo());
+            assert!(history.redo().is_some());
             assert_eq!(first.get_mat_pos_dim(), Some((10, 20, 300, 400)));
         });
     }

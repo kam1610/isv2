@@ -79,7 +79,7 @@ impl fmt::Display for ScenarioNodeSerde {
             Item::Scene(s) => {
                 disp_str += "Scene:";
                 if let Some(bgimg) = &s.bgimg{
-                    scene_bgimg = bgimg.to_str().unwrap().to_string();
+                    scene_bgimg = bgimg.to_string_lossy().into_owned();
                 }
             },
             Item::Page(_p) => {disp_str += "Page :";},
@@ -304,7 +304,7 @@ impl ScenarioNode {
             Item::Scene(s) => {
                 disp_str += "Scene:";
                 if let Some(bgimg) = &s.bgimg{
-                    scene_bgimg = bgimg.to_str().unwrap().to_string();
+                    scene_bgimg = bgimg.to_string_lossy().into_owned();
                 }
             },
             Item::Page(p)  => {disp_str += "Page:"; page_text = p.name.clone(); },
@@ -373,7 +373,7 @@ impl ScenarioNode {
                 let node = p.clone().unwrap();
                 let prev_bgimg = {if let Some(p) = node.get_bgimg() { p } else { continue; }};
                 let prev_abs_file = prev_base_dir.join( prev_bgimg );
-                let prev_abs_file = dunce::canonicalize(&prev_abs_file).expect("canonicalize");
+                let prev_abs_file = dunce::canonicalize(&prev_abs_file).unwrap_or(prev_abs_file);
                 if let Ok(new_relpath) = prev_abs_file.strip_prefix(new_base_dir) {
                     p.unwrap().set_bgimg(Some(new_relpath.to_path_buf()));
                 } else {
@@ -1220,6 +1220,26 @@ impl ScenarioNode {
         }
     }
     // bgimg for scene/mat/pmat ////////////////////////////
+    pub(crate) fn get_background_path(&self) -> Option<Option<PathBuf>> {
+        if self.is_scene() || self.is_mat() || self.is_pmat() {
+            Some(self.get_bgimg())
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn get_background_enabled(&self) -> Option<bool> {
+        self.get_scene_bg_en().or_else(|| self.get_mat_bg_en())
+    }
+
+    pub(crate) fn set_background_enabled(&self, enabled: bool) {
+        if self.is_scene() {
+            self.set_scene_bg_en(enabled);
+        } else {
+            self.set_mat_bg_en(enabled);
+        }
+    }
+
     pub fn get_bgimg(&self) -> Option<PathBuf>{
         if self.is_scene() {
             return self.get_scene_bgimg(); }

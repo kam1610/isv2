@@ -219,6 +219,19 @@ impl ScenarioNode {
     pub fn set_value(&self, v: Item){
         *self.value.borrow_mut()= v;
     }
+    pub(crate) fn get_page_name(&self) -> Option<String> {
+        match &*self.value.borrow() {
+            Item::Page(page) => Some(page.name.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn set_page_name(&self, name: String) {
+        if let Item::Page(page) = &mut *self.value.borrow_mut() {
+            page.name = name;
+        }
+    }
+
     pub fn set_bt(&self, bt: BranchType){
         self.bt.set(bt);
     }
